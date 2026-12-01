@@ -1,7 +1,8 @@
 """マイク → 発話の切り出し → Whisper で文字起こし（すべてローカル）。
 
 app.py から別プロセスとして起動され、結果を1行ずつ JSON で標準出力に書く。
-単体でも動く:  python stt.py   （話した内容がそのまま表示される）
+単体でも動く:  python stt.py          （話した内容がそのまま表示される）
+              python stt.py --list   （使える入力デバイスの一覧）
 """
 from __future__ import annotations
 
@@ -90,31 +91,45 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--engine", choices=["mlx", "faster"], default="mlx")
     p.add_argument("--model", default="mlx-community/whisper-large-v3-turbo")
-    p.add_argument("--device", default=None)
+    p.add_argument("--input", action="append", default=[],
+                   help="入力デバイス名か番号。「デバイス=話者名」で話者を固定。複数指定できる")
+    p.add_argument("--list", action="store_true", help="使える入力デバイスを表示して終了")
     args = p.parse_args()
+
+    import sounddevice as sd
+
+    if args.list:
+        for i, d in enumerate(sd.query_devices()):
+            if d["max_input_channels"] > 0:
+                print(f'{i}: {d["name"]}')
+        return
 
     log(f"文字起こしモデルを準備中（方式: {args.engine}）。初回はダウンロードで数分かかります…")
     transcribe = load_transcriber(args.engine, args.model)
     transcribe(np.zeros(RATE, dtype=np.float32))  # ここでモデルを読み込んでおく
 
-    import sounddevice as sd
-
     blocks: queue.Queue = queue.Queue()
-    device = int(args.device) if args.device and args.device.isdigit() else args.device
-    stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=BLOCK, device=device,
-                            callback=lambda data, *_: blocks.put(data[:, 0].copy()))
-    stream.start()
-    log("マイクの音を聞いています。")
+    inputs = []  # (話者名, 発話の切り出し, ストリーム)
+    for spec in args.input or [""]:
+        device, _, who = spec.rpartition("=") if "=" in spec else (spec, "", "")
+        device = int(device) if device.isdigit() else (device or None)
+        i = len(inputs)
+        stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=BLOCK, device=device,
+                                callback=lambda data, *_, i=i: blocks.put((i, data[:, 0].copy())))
+        stream.start()
+        inputs.append((who, Segmenter(), stream))
+        log(f"入力を聞いています: {device if device is not None else '既定のマイク'}" + (f"（{who}）" if who else ""))
     emit(status="ready", engine=args.engine)
 
-    seg = Segmenter()
     while True:  # 切り出しも文字起こしもこのメインスレッドで行う
-        audio = seg.feed(blocks.get())
+        i, block = blocks.get()
+        who, seg, _ = inputs[i]
+        audio = seg.feed(block)
         if audio is None:
             continue
         text = transcribe(audio).strip()
         if text and not any(h in text for h in HALLUCINATIONS):
-            emit(text=text)
+            emit(text=text, who=who)
 
 
 if __name__ == "__main__":

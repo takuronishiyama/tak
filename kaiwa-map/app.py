@@ -349,8 +349,9 @@ def build_app(args) -> FastAPI:
         engines = ["mlx", "faster"] if args.stt == "auto" else [args.stt]
         for engine in engines:
             cmd = [sys.executable, "-u", str(ROOT / "stt.py"), "--engine", engine, "--model", args.whisper]
-            if args.device:
-                cmd += ["--device", args.device]
+            cmd += ["--input", args.device or ""]
+            if args.system:  # 相手側の音声（Mac から出る音）を別の入力として聞く
+                cmd += ["--input", f"{args.system}={args.system_name}"]
             board.status["source"] = f"マイク準備中（{engine}）…"
             await publish()
             proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE)
@@ -369,7 +370,7 @@ def build_app(args) -> FastAPI:
                     board.status["source"] = f"マイク（{engine}）"
                     await publish()
                 elif m.get("text"):
-                    await ingest("", m["text"])
+                    await ingest(m.get("who", ""), m["text"])
             code = await proc.wait()
             print(f"[mic] 文字起こし（{engine}）が終了しました（終了コード {code}）")
             if ready:
@@ -442,6 +443,9 @@ if __name__ == "__main__":
     p.add_argument("--device", default=None, help="入力デバイス名または番号（既定はシステムの既定マイク）")
     p.add_argument("--local", action="store_true", help="Claude に何も送らず、Mac の中だけで動かす")
     p.add_argument("--no-log", action="store_true", help="発言ログをファイルに保存しない")
+    p.add_argument("--system", default=None,
+                   help="相手側の音声を拾う入力デバイス（例: BlackHole）。イヤホン利用時のオンライン会議向け")
+    p.add_argument("--system-name", default="相手", help="--system の入力に付ける話者名")
     p.add_argument("--port", type=int, default=8765)
     args = p.parse_args()
     print(f"\n  ブラウザで開く → http://localhost:{args.port}\n")
