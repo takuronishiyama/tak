@@ -87,6 +87,37 @@ class Segmenter:
         return None
 
 
+def check(sd, args):
+    """マイクまわりの切り分け用。結果をそのまま貼ってもらえば原因が分かるようにする。"""
+    spec = (args.input or [""])[0].rpartition("=")[0] if "=" in (args.input or [""])[0] else (args.input or [""])[0]
+    device = int(spec) if spec.isdigit() else (spec or None)
+    print("■ 入力デバイス一覧")
+    for i, d in enumerate(sd.query_devices()):
+        if d["max_input_channels"] > 0:
+            print(f'   {i}: {d["name"]}')
+    print(f'■ 今回使う入力: {sd.query_devices(device, "input")["name"]}')
+    print("■ 5秒間録音します。何か話してください…", flush=True)
+    audio = sd.rec(5 * RATE, samplerate=RATE, channels=1, dtype="float32", device=device)
+    sd.wait()
+    audio = audio[:, 0]
+    peak = float(np.abs(audio).max())
+    seg, found = Segmenter(), 0
+    for i in range(0, len(audio) - BLOCK, BLOCK):
+        found += seg.feed(audio[i : i + BLOCK]) is not None
+    print(f"■ 音の大きさ: 最大 {peak:.4f}（0.02 以上あれば十分） / 発話として検出: {found} 回")
+    if peak < 0.001:
+        print("→ 音がまったく入っていません。システム設定 > プライバシーとセキュリティ > マイク で、"
+              "ターミナルを許可してください。")
+        return
+    for engine in [args.engine] + [e for e in ("mlx", "faster") if e != args.engine]:
+        try:
+            print(f"■ 文字起こし（{engine}）を試します。初回はダウンロードで数分かかります…", flush=True)
+            print(f"→ 結果: 「{load_transcriber(engine, args.model)(audio).strip()}」")
+            return
+        except Exception as e:
+            print(f"→ 失敗: {type(e).__name__}: {e}")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--engine", choices=["mlx", "faster"], default="mlx")
@@ -94,6 +125,7 @@ def main():
     p.add_argument("--input", action="append", default=[],
                    help="入力デバイス名か番号。「デバイス=話者名」で話者を固定。複数指定できる")
     p.add_argument("--list", action="store_true", help="使える入力デバイスを表示して終了")
+    p.add_argument("--check", action="store_true", help="5秒録音して、音が入っているか・文字起こしできるかを確かめる")
     args = p.parse_args()
 
     import sounddevice as sd
@@ -103,6 +135,8 @@ def main():
             if d["max_input_channels"] > 0:
                 print(f'{i}: {d["name"]}')
         return
+    if args.check:
+        return check(sd, args)
 
     log(f"文字起こしモデルを準備中（方式: {args.engine}）。初回はダウンロードで数分かかります…")
     transcribe = load_transcriber(args.engine, args.model)
