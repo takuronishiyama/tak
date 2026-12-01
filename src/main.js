@@ -915,6 +915,9 @@ window.GP = window.GP || {};
     const champ = dTable[0];
     const myChamp = g.drivers.find(d => d.name === champ.name);
     const myChampPre = !!myChamp;
+    /* この年の記録（王者と、うちの成績）。オフのあいだに人が動いても
+       変わらないように、ここで取っておく。歴史に足すのは来季を始めるとき */
+    g.seasonRec = S.seasonRecord(g);
 
     g.funds += prize;
     // シーズンの結果は大きな名声になる
@@ -959,7 +962,7 @@ window.GP = window.GP || {};
     g.offseason = false;
     g.offTalked = [];
     GP.base.invalidate();
-    g.history.push({ season: g.season, points: g.points, rank: S.constructorTable(g).findIndex(r => r.isPlayer) + 1 });
+    S.closeSeason(g);          // 記録を歴史に足し、王者の名前を本人とチームに刻む
     g.season++;
     /* 今年の顔ぶれを組み直す。走る数は変わらず、大会が入れ替わる。
        抜けた大会と入った大会は、開幕前に知らせる               */
@@ -1022,6 +1025,7 @@ window.GP = window.GP || {};
     // ドライバーの加齢
     const retired = [];
     g.drivers.forEach(d => {
+      d.cpts = (d.cpts || 0) + (d.seasonPoints || 0);
       d.seasonPoints = 0; d.age++;
       if (d.age > 33) {
         const dec = (d.age - 33) * S.rnd(1.5, 4);
@@ -1034,6 +1038,7 @@ window.GP = window.GP || {};
     retired.forEach(d => {
       g.drivers = g.drivers.filter(x => x.id !== d.id);
       U.log(g, '👋 ' + d.name + ' が引退を表明した。長い間おつかれさま。', 'warn');
+      S.hallAdd(g, d, 'retire', { mine: true, season: g.season - 1 });
       S.pushNews(g, 'drvOut', d.name);
     });
     /* 2人とも引退することがある。席が空いたまま開幕すると出走できないので、
@@ -1056,7 +1061,10 @@ window.GP = window.GP || {};
       U.log(g, '🌱 来季マシンの仕込みを持ち越した（' + Math.round(S.nextCarProgress(g) * 100) + '%）。', 'good');
     }
     // リザーブも1年ぶん歳を取り、負傷は明ける
-    if (g.reserve) { g.reserve.age++; g.reserve.outFor = 0; g.reserve.seasonPoints = 0; }
+    if (g.reserve) {
+      g.reserve.cpts = (g.reserve.cpts || 0) + (g.reserve.seasonPoints || 0);
+      g.reserve.age++; g.reserve.outFor = 0; g.reserve.seasonPoints = 0;
+    }
     g.drivers.forEach(d => { d.outFor = 0; d.hurt = false; });
     // 若手の加齢と、育ちきった選手のお知らせ
     (g.youth || []).forEach(d => {
@@ -1083,8 +1091,31 @@ window.GP = window.GP || {};
        長く上位にいたチームは後ろ盾に飽きられる。
        ライバルを作り直す前に回して、新しい地力を持ち越す      */
     const owners = S.tickRivalOwners(g);
-    const carry = S.rivalCarry(g);
-    g.rivals = S.makeRivals(g.season, g.drivers.map(d => d.name), S.diffOf(g), g.carGen, carry);
+    /* ライバルのドライバーは同じ人が走り続ける。
+       歳を取り、引退し、席を失い、強いチームへ引き上げられる */
+    const drvNews = S.rollRivals(g);
+    {
+      const rk = drvNews.filter(e => e.kind === 'rookie');
+      if (rk.length) {
+        U.log(g, '🆕 今季から走る新人：' +
+          rk.map(e => e.name + '（' + e.team + '／' + e.age + '歳）').join('、'));
+      }
+      drvNews.filter(e => e.kind === 'move').forEach(e => {
+        U.log(g, '🔁 ' + (e.interest > 0 ? '声をかけていた ' : '') + e.name + ' が ' +
+          e.from + ' から ' + e.to + ' へ移籍した。' +
+          (e.interest > 0 ? '心証は半分に戻った。' : ''), e.interest > 0 ? 'warn' : '');
+      });
+      drvNews.filter(e => e.kind === 'drop').forEach(e => {
+        U.log(g, '📤 ' + e.name + ' は ' + e.team + ' のシートを失った。' +
+          (e.interest > 0 ? '声をかけていた相手だったが、もうパドックには来ない。' : ''),
+          e.interest > 0 ? 'warn' : '');
+      });
+      drvNews.filter(e => e.kind === 'retire').forEach(e => {
+        U.log(g, '👋 ' + e.name + '（' + e.team + '）が ' + e.age + '歳で引退した。' +
+          (e.titles ? '王者 ' + e.titles + '回、' : '') +
+          (e.wins ? '通算 ' + e.wins + '勝。' : ''), 'warn');
+      });
+    }
     owners.forEach(o => {
       if (o.kind === 'buy') {
         U.log(g, '💰 ' + o.team + ' が身売りされた。新しいオーナーは「' + o.owner + '」。' +

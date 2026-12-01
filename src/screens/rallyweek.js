@@ -596,7 +596,7 @@ GP.screens.rallyweek = function (A) {
       if (!c.power) return;
       c.points = (c.points || 0) + c.power;
       if (c.driver) c.driver.seasonPoints += c.power;
-      if (c.isPlayer) g.points += c.power;
+      if (c.isPlayer) { g.points += c.power; S().careerOf(g).pts += c.power; }
       else if (c.team) c.team.points += c.power;
     });
 

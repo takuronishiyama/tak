@@ -631,6 +631,7 @@ GP.screens.hr = function (A) {
       btns.push({ label: '👋 解雇する　💰' + money(fee) + '万', cls: 'danger', fn: () => {
         g.funds -= fee;
         g.drivers = g.drivers.filter(x => x.id !== d.id);
+        S.hallAdd(g, d, 'release', { mine: true });
         // 組んでいた右席も一緒に去る
         const co = (g.codrivers || []).filter(c => c.with === d.id)[0];
         if (co) g.codrivers = g.codrivers.filter(c => c !== co);
@@ -1965,6 +1966,7 @@ GP.screens.hr = function (A) {
         if (!d) return;
         g.funds -= d.salary * 6;
         g.drivers = g.drivers.filter(x => x.id !== b.dataset.fired);
+        S.hallAdd(g, d, 'release', { mine: true });
         U.log(g, '👋 ' + d.name + ' との契約を解除した（違約金 ' + money(d.salary * 6) + '万）。');
         S.save(g); render(); reopenHr();
       };
@@ -2091,7 +2093,9 @@ GP.screens.hr = function (A) {
     const head =
       '<div class="quote">' + U.face(d, 40) + '<span><b>' + esc(d.name) + '</b>' +
       '<br><small>' + esc(team.name) + ' ／ ' + d.age + '歳 ／ 総合 ' + rating +
-      ' ／ 給料 ' + money(d.salary) + '万/週</small></span></div>' +
+      ' ／ 給料 ' + money(d.salary) + '万/週' +
+      '<br>通算 ' + (d.races || 0) + '戦 ' + (d.wins || 0) + '勝・表彰台 ' + (d.podiums || 0) + '回' +
+      (d.titles ? '・王者 ' + d.titles + '回' : '') + '</small></span></div>' +
       '<div class="reqrow"><span>心証</span><i><b style="width:' +
         Math.round(S.clamp(d.interest, 0, 100)) + '%"></b></i><em>' +
         Math.round(d.interest) + ' / 100</em></div>' +
@@ -2150,13 +2154,19 @@ GP.screens.hr = function (A) {
       if (outId != null) {
         const out = g.drivers.find(x => x.id === outId);
         g.drivers = g.drivers.filter(x => x.id !== outId);
-        if (out) U.log(g, '👋 ' + out.name + ' との契約を解除した。');
+        if (out) {
+          U.log(g, '👋 ' + out.name + ' との契約を解除した。');
+          S.hallAdd(g, out, 'release', { mine: true });
+        }
       }
       // 相手チームから引き抜き、向こうには代役が入る
       team.drivers = team.drivers.filter(x => x !== d);
-      const rep = S.makeDriver(Math.max(6, S.driverRating(d) * 0.82));
-      rep.team = team.name;
+      /* 代役は、そのチームの水準の下のほうから。
+         以前は「総合値」をそのまま水準として渡していたので、
+         能力が上限まで振り切った人が入っていた                */
+      const rep = S.rivalSub(g, team);
       team.drivers.push(rep);
+      U.log(g, '🪑 ' + team.name + ' は代わりに ' + rep.name + '（' + rep.age + '歳）を乗せた。');
       d.team = g.team;
       d.interest = 100;
       d.seasonPoints = 0;

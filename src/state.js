@@ -1440,16 +1440,39 @@ GP.state = (function () {
      上がった段数を返すので、呼び出し側で演出できる。              */
   function addFame(g2, n) {
     if (!g2.owner) g2.owner = makeOwner();
+    const o = g2.owner;
     const before = ownerRank(g2);
-    g2.owner.fame = Math.max(0, Math.round((g2.owner.fame || 0) + n));
+    o.fame = Math.max(0, Math.round((o.fame || 0) + n));
     const after = ownerRank(g2);
+    /* 最高ランクのあと。
+       段は 5系統×5 で 25 あるのに、ランクで配るのは 18 まで。
+       残りは、伝説になってからも走り続けたぶんで取れるようにする */
+    const top = D.OWNER_RANKS.length - 1;
+    if (after >= top && D.FAME.overEvery) {
+      const cap = D.OWNER_SKILLS.length * D.OWNER_SKILL_MAX;
+      const want = Math.floor((o.fame - D.OWNER_RANKS[top].need) / D.FAME.overEvery);
+      const have = () => Object.keys(o.skills || {}).reduce((a, k) => a + (o.skills[k] || 0), 0) + (o.sp || 0);
+      while ((o.over || 0) < want && have() < cap) {
+        o.over = (o.over || 0) + 1;
+        o.sp = (o.sp || 0) + 1;
+        o.bonusNew = (o.bonusNew || 0) + 1;
+      }
+    }
     if (after > before) {
-      g2.owner.sp += (after - before) * D.FAME.spPerRank;
-      g2.owner.rank = after;
+      o.sp += (after - before) * D.FAME.spPerRank;
+      o.rank = after;
       return after - before;
     }
-    g2.owner.rank = after;
+    o.rank = after;
     return 0;
+  }
+  /* 最高ランクのあとに配られたスキルポイント。読んだら数え直す（演出用） */
+  function fameBonus(g2) {
+    const o = g2 && g2.owner;
+    if (!o || !o.bonusNew) return 0;
+    const n = o.bonusNew;
+    o.bonusNew = 0;
+    return n;
   }
 
   function learnOwnerSkill(g2, key) {
@@ -4011,27 +4034,204 @@ GP.state = (function () {
     (g2.rivals || []).forEach(r => {
       out[r.name] = {
         pw: r.pw, drvMul: r.drvMul, owner: r.owner || null,
-        lowRun: r.lowRun || 0, topRun: r.topRun || 0, crew: r.crew
+        lowRun: r.lowRun || 0, topRun: r.topRun || 0, crew: r.crew,
+        drivers: (r.drivers || []).slice(), titles: r.titles || 0
       };
     });
     return out;
   }
 
-  function makeRivals(season, keepNames, diff, era, carry) {
-    resetNames(keepNames);
+  /* =======================================================
+     ライバルのドライバー
+
+     以前は毎年まるごと作り直していた。顔なじみも通算成績も残らず、
+     1シーズンかけて積んだ引き抜きの心証も、年が明けると消えていた。
+     いまは同じ人が歳を取り、引退し、移籍する。
+
+     強さの決まりかたは変えていない。チームの水準（drvLv）が土台で、
+     そこに本人の素質（tal）と年齢の波を掛ける。2人をならした水準は
+     以前と同じなので、ライバル全体の強さは動かない。
+     ======================================================= */
+  /* そのチームのドライバーの水準（makeDriver に渡す level） */
+  function rivalDrvLevel(season, own, dmul, diff) {
+    const dp = diff ? diff.rivalPower : 1;
+    const dg = diff ? diff.rivalGrow : 1;
+    const tg = (diff && diff.tight) || 0;
+    const pw = 1 + (own - 1) * (1 - tg);
+    return (3 + season * 2.1 * dg) * pw * dp * (dmul || 1);
+  }
+  /* 年齢の波。伸び盛りは少し下、26〜31 が山、35 を過ぎると落ちていく */
+  function rivalAgeMul(age) {
+    const a = age || 26;
+    if (a <= 20) return 0.95;
+    if (a === 21) return 0.97;
+    if (a === 22) return 0.98;
+    if (a === 23) return 0.99;
+    if (a <= 25) return 1.00;
+    if (a <= 31) return 1.02;
+    if (a <= 33) return 1.00;
+    if (a === 34) return 0.98;
+    if (a === 35) return 0.96;
+    return Math.max(0.86, 0.94 - (a - 36) * 0.02);
+  }
+  /* いまのチームの水準に、その人の能力を合わせ直す。
+     能力の形（どこが得意か）は保ったまま、土台だけを動かす。
+     tb は「いまの能力が乗っている土台」。無ければ能力から推し量る  */
+  function fitRivalDriver(d, teamLv) {
+    const RD = D.RIVAL_DRV;
+    if (!(d.tal > 0)) d.tal = 1;
+    const from = d.tb > 0 ? d.tb : Math.max(8, (d.technique + d.stamina + d.mental) / 3);
+    const to = (18 + teamLv * RD.avg * d.tal * 9) * rivalAgeMul(d.age);
+    /* 能力は 190 で頭打ちになる。土台がそれを超えているあいだは掛け直しても動かさない。
+       ここを素直に割ると、頭打ちのまま歳を取った人だけが、実際より低く出てしまう */
+    const cap = v => Math.min(190, v);
+    const f = cap(to) / cap(from);
+    ['speed', 'technique', 'stamina', 'mental', 'care'].forEach(k => {
+      d[k] = clamp(Math.round((d[k] != null ? d[k] : from) * f), 5, 190);
+    });
+    d.tb = to;
+    // 水準が上がれば持ち技も増える（新しく作ったときと同じ数まで）
+    if (teamLv >= 6 && (d.skills || []).length < 2) {
+      const more = D.SKILLS.map(s => s.key).filter(k => (d.skills || []).indexOf(k) < 0);
+      if (more.length) d.skills = (d.skills || []).concat([pick(more)]);
+    }
+    d.salary = Math.round((d.speed + d.technique + d.stamina + d.mental) / 4 * 0.95
+                          + careOf(d) * 0.10 + 18);
+    return d;
+  }
+  /* 新しくライバルのチームに入る人 */
+  function newRivalDriver(teamLv, teamName, opts) {
+    const RD = D.RIVAL_DRV;
+    opts = opts || {};
+    const tal = opts.tal || rnd(RD.tal[0], RD.tal[1]);
+    const level = teamLv * RD.avg * tal;
+    const d = makeDriver(level, { age: opts.age });
+    // 同姓同名がいると、名前で引いている順位表が混ざる
+    for (let i = 0; i < 12 && opts.avoid && opts.avoid.has(d.name); i++) d.name = freshName();
+    if (opts.avoid) opts.avoid.add(d.name);
+    d.tal = tal;
+    d.tb = 18 + level * 9;          // 年齢のぶんは、このあと掛ける
+    d.team = teamName;
+    d.since = opts.season || 1;
+    return fitRivalDriver(d, teamLv);
+  }
+
+  /* 年の変わり目。歳を取り、去る人が出て、空いた席が埋まる。
+     ev には、日誌に書くための出来事を積む                       */
+  function turnRivalDrivers(teams, season, keepNames, ev) {
+    const RD = D.RIVAL_DRV;
+    const avoid = new Set(keepNames || []);
+    // 1) 歳を取る。去年の点を控えて、今年の数字を戻す
+    teams.forEach(t => {
+      t.drivers.forEach((d, i) => {
+        avoid.add(d.name);
+        if (!(d.tal > 0)) d.tal = (i === 0 ? 1 : 0.92) / RD.avg;   // 古いセーブ：席の順をそのまま素質に読む
+        if (d.since == null) d.since = season - 1;
+        d.lastPts = d.seasonPoints || 0;
+        d.cpts = (d.cpts || 0) + d.lastPts;
+        d.seasonPoints = 0;
+        d.age = (d.age || 26) + 1;
+        d.years = (d.years || 0) + 1;
+        d.outFor = 0; d.hurt = false;
+        if (d.interest > 0) d.interest = Math.round(d.interest * 0.8);   // 心証は年を越すと少し冷める
+      });
+    });
+    const leave = (t, d, kind) => {
+      t.drivers = t.drivers.filter(x => x !== d);
+      ev.push({ kind: kind, name: d.name, team: t.name, age: d.age,
+                wins: d.wins || 0, titles: d.titles || 0, interest: d.interest || 0, d: d });
+    };
+    // 2) 引退
+    teams.forEach(t => {
+      t.drivers.slice().forEach(d => {
+        const p = d.age >= RD.retireAt ? 1
+          : d.age >= RD.retireFrom ? RD.retireBase + (d.age - RD.retireFrom) * RD.retireStep : 0;
+        if (p > 0 && Math.random() < p) leave(t, d, 'retire');
+      });
+    });
+    // 3) 席を失う人。相方に大差をつけられたか、2人とも点が取れなかったか
+    teams.forEach(t => {
+      if (t.drivers.length < 2) return;
+      const a = t.drivers[0], b = t.drivers[1];
+      const lo = a.lastPts < b.lastPts ? a : b.lastPts < a.lastPts ? b : (a.age >= b.age ? a : b);
+      const hi = lo === a ? b : a;
+      const tenure = season - (lo.since || 0);
+      if (lo.titles > 0 && lo.age < 34) return;        // 王者だった人は、まだ外されない
+      const kind = lo.age >= 34 ? 'retire' : 'drop';   // 34を過ぎていれば、それは引退
+      if (hi.lastPts >= 12) {
+        if (lo.age >= RD.dropAge && tenure >= 2 && lo.lastPts < hi.lastPts * RD.dropRatio &&
+            Math.random() < RD.dropChance) leave(t, lo, kind);
+      } else if (lo.age >= RD.idleAge && tenure >= 3 && Math.random() < RD.idleChance) {
+        leave(t, lo, kind);
+      }
+    });
+    // 4) 空いた席を埋める。強いチームから順に、下で結果を出した人を引き上げる。
+    //    引き上げられた側の席は、そのあとで同じように埋まる
+    const order = teams.slice().sort((x, y) => (y.pw || 0) - (x.pw || 0));
+    let moves = 0;
+    order.forEach(t => {
+      while (t.drivers.length < 2) {
+        let got = null;
+        if (moves < RD.moveMax && Math.random() < RD.moveChance) {
+          const cands = [];
+          order.forEach(o => {
+            if (o === t || (o.pw || 0) > (t.pw || 0) - 0.02 || o.drivers.length < 2) return;
+            o.drivers.forEach(d => {
+              const mate = o.drivers.filter(x => x !== d)[0];
+              if (d.age > RD.moveMaxAge || season - (d.since || 0) < 2) return;   // 来て2年は動かない
+              if (!(d.lastPts > 0) || d.lastPts <= mate.lastPts) return;   // 相方に勝った人だけ
+              cands.push({ d: d, o: o, score: d.lastPts * rnd(0.6, 1.4) + d.tal * 10 });
+            });
+          });
+          cands.sort((x, y) => y.score - x.score);
+          got = cands[0] || null;
+        }
+        if (got) {
+          const d = got.d;
+          got.o.drivers = got.o.drivers.filter(x => x !== d);
+          ev.push({ kind: 'move', name: d.name, from: got.o.name, to: t.name, age: d.age,
+                    interest: d.interest || 0 });
+          d.since = season; d.moved = season;
+          if (d.interest > 0) d.interest = Math.round(d.interest * 0.5);
+          t.drivers.push(d);
+          moves++;
+        } else {
+          const rk = newRivalDriver(t.drvLv, t.name,
+            { age: rint(RD.rookieAge[0], RD.rookieAge[1]), season: season, avoid: avoid });
+          ev.push({ kind: 'rookie', name: rk.name, team: t.name, age: rk.age });
+          t.drivers.push(rk);
+        }
+      }
+    });
+    // 5) それぞれ、いまのチームの水準に合わせ直す。速いほうを1人目に
+    teams.forEach(t => {
+      t.drivers.forEach(d => { d.team = t.name; fitRivalDriver(d, t.drvLv); });
+      t.drivers.sort((x, y) => driverRating(y) - driverRating(x));
+    });
+  }
+
+  function makeRivals(season, keepNames, diff, era, carry, ev) {
+    // 持ち越す人の名前も押さえておく。新人と同じ苗字にしない
+    const kept = [];
+    Object.keys(carry || {}).forEach(k => ((carry[k] || {}).drivers || []).forEach(d => kept.push(d.name)));
+    resetNames((keepNames || []).concat(kept));
     const dp = diff ? diff.rivalPower : 1;
     const dg = diff ? diff.rivalGrow : 1;
     /* 規則が固まりきった年は、どのチームも同じところに行き着く。
        チームごとの地力の差を、そのぶんだけ 1 に寄せて横並びにする */
     const tg = (diff && diff.tight) || 0;
-    return D.RIVALS.map((r, i) => {
+    const RD = D.RIVAL_DRV;
+    let carried = false;
+    const teams = D.RIVALS.map((r, i) => {
       // そのチームがいま持っている地力。オーナーが替われば動く
       const c = (carry && carry[r.name]) || {};
       const own = c.pw != null ? c.pw : r.power;
       const dmul = c.drvMul || 1;
       const pw = 1 + (own - 1) * (1 - tg);
-      const lv = (3 + season * 2.1 * dg) * pw * dp * dmul;
+      const lv = rivalDrvLevel(season, own, dmul, diff);
       const base = rivalLevel(own, season, era, dp, dg, tg);
+      const keep = (c.drivers || []).filter(Boolean);
+      if (keep.length) carried = true;
       const t = {
         name: r.name, color: r.color, isPlayer: false, char: r.char,
         pw: own, drvMul: dmul, owner: c.owner || null,
@@ -4049,11 +4249,179 @@ GP.state = (function () {
         // 作戦の性格。チームごとに固定なので、対戦を重ねると読めるようになる
         style: D.STRAT_STYLE_KEYS[(i + season) % D.STRAT_STYLE_KEYS.length],
         points: 0,
-        drivers: [makeDriver(lv), makeDriver(lv * 0.92)]
+        drvLv: lv,                 // ドライバーの水準。シーズン途中の代役もこれで作る
+        titles: c.titles || 0,     // コンストラクターズを獲った回数
+        /* 去年の人がいれば、そのまま乗せる。いなければ最初の2人を作る。
+           1人目と2人目の差は、以前と同じ 1.00 と 0.92                   */
+        drivers: keep.length ? keep
+          : [newRivalDriver(lv, r.name, { tal: 1 / RD.avg, season: season }),
+             newRivalDriver(lv, r.name, { tal: 0.92 / RD.avg, season: season })]
       };
       t.drivers.forEach(d => { d.team = t.name; });
       return t;
     });
+    if (carried) turnRivalDrivers(teams, season, keepNames, ev || []);
+    return teams;
+  }
+
+  /* 年の変わり目に、ライバルを組み直す。返すのは日誌に書く出来事 */
+  function rollRivals(g2) {
+    const ev = [];
+    const mine = [].concat(g2.drivers || [], g2.reserve ? [g2.reserve] : [], g2.youth || [])
+      .filter(Boolean).map(d => d.name);
+    g2.rivals = makeRivals(g2.season, mine, diffOf(g2), g2.carGen, rivalCarry(g2), ev);
+    ev.forEach(e => {
+      if (e.kind === 'retire' || e.kind === 'drop') {
+        hallAdd(g2, e.d, e.kind, { team: e.team, season: g2.season - 1 });
+      }
+      delete e.d;
+    });
+    return ev;
+  }
+  /* シーズンの途中で席が空いたときの代役（引き抜かれたあとなど） */
+  function rivalSub(g2, team) {
+    const all = [].concat(g2.drivers || [], g2.reserve ? [g2.reserve] : [], g2.youth || []);
+    (g2.rivals || []).forEach(t => (t.drivers || []).forEach(d => all.push(d)));
+    const avoid = new Set(all.filter(Boolean).map(d => d.name));
+    const lv = team.drvLv || rivalDrvLevel(g2.season || 1,
+      team.pw != null ? team.pw : 1, team.drvMul || 1, diffOf(g2));
+    return newRivalDriver(lv, team.name,
+      { tal: D.RIVAL_DRV.tal[0], season: g2.season || 1, avoid: avoid });
+  }
+
+  /* =======================================================
+     記録と殿堂
+
+     誰が勝ってきたのか、誰が去っていったのかを残す。
+     長く遊ぶほど、ここに自分のチームの歴史が積もっていく。
+     ======================================================= */
+  /* 走り終えた人を殿堂に入れる。
+     why … retire 引退／drop 席を失った／release 契約を解いた
+     うちで走った人は必ず残し、よそは名前が残るだけのことをした人だけ */
+  function hallAdd(g2, d, why, extra) {
+    if (!d) return null;
+    const e = Object.assign({
+      name: d.name, face: d.face, nation: d.nation, pers: d.pers, age: d.age,
+      why: why, season: g2.season, team: d.team || '', mine: false,
+      races: d.races || 0, wins: d.wins || 0, podiums: d.podiums || 0,
+      poles: d.poles || 0, fl: d.fastestLaps || 0, titles: d.titles || 0,
+      pts: Math.round((d.cpts || 0) + (d.seasonPoints || 0)), best: d.best || 99
+    }, extra || {});
+    if (e.mine) e.team = teamLabel(g2);
+    const notable = e.wins > 0 || e.titles > 0 || e.podiums >= 3 || e.races >= 96;
+    if (e.mine ? e.races < 1 : !notable) return null;
+    g2.hall = (g2.hall || []).concat([e]);
+    // 増えすぎたら、よその人のうち成績の軽いほうから外す
+    const max = D.RIVAL_DRV.hallMax;
+    if (g2.hall.length > max) {
+      const w = x => x.titles * 1000 + x.wins * 20 + x.podiums * 3 + x.races * 0.1;
+      const out = g2.hall.filter(x => !x.mine).sort((x, y) => w(x) - w(y))[0];
+      if (out) g2.hall = g2.hall.filter(x => x !== out);
+    }
+    return e;
+  }
+
+  /* シーズンの記録を1行ぶん作る。王者と、うちの成績 */
+  function seasonRecord(g2) {
+    const ct = constructorTable(g2), dt = driverTable(g2);
+    const rounds = (g2.results || []).filter(r => r.season === g2.season);
+    const my = { wins: 0, podiums: 0, poles: 0, fl: 0, best: 99 };
+    const cd = dt[0] || null, top = ct[0] || null;
+    let cw = 0;
+    rounds.forEach(r => (r.rows || []).forEach(x => {
+      if (cd && x.name === cd.name && !x.dnf && x.pos === 1) cw++;
+      if (!x.isPlayer) return;
+      if (x.grid === 1) my.poles++;
+      if (x.fl) my.fl++;
+      if (x.dnf) return;
+      if (x.pos === 1) my.wins++;
+      if (x.pos <= 3) my.podiums++;
+      if (x.pos < my.best) my.best = x.pos;
+    }));
+    return {
+      season: g2.season, points: g2.points || 0,
+      rank: ct.findIndex(r => r.isPlayer) + 1,
+      champD: cd ? { name: cd.name, team: cd.team, color: cd.color, pts: cd.points,
+                     wins: cw, mine: !!cd.isPlayer } : null,
+      champT: top ? { name: top.name, color: top.color, pts: top.points, mine: !!top.isPlayer } : null,
+      my: my
+    };
+  }
+  /* シーズンを締める。記録を歴史に足し、王者の名前を本人とチームに刻む。
+     記録はシーズン終了の画面で取ってある（オフのあいだに人が動いても変わらない） */
+  function closeSeason(g2) {
+    const rec = (g2.seasonRec && g2.seasonRec.season === g2.season) ? g2.seasonRec : seasonRecord(g2);
+    g2.history = (g2.history || []).concat([rec]);
+    g2.seasonRec = null;
+    if (rec.champD) {
+      const all = [].concat(g2.drivers || [], g2.reserve ? [g2.reserve] : []);
+      (g2.rivals || []).forEach(t => (t.drivers || []).forEach(d => all.push(d)));
+      const d = all.filter(x => x && x.name === rec.champD.name)[0];
+      if (d) d.titles = (d.titles || 0) + 1;
+    }
+    if (rec.champT && !rec.champT.mine) {
+      const t = (g2.rivals || []).filter(x => x.name === rec.champT.name)[0];
+      if (t) t.titles = (t.titles || 0) + 1;
+    }
+    return rec;
+  }
+
+  /* チームの通算。人が入れ替わっても残るように、チームの側で数える */
+  function careerOf(g2) {
+    if (!g2.career) {
+      /* 古いセーブ：いま居る人の通算から起こす。
+         すでに去った人のぶんは分からないので、ここから先が正確な数字になる */
+      const ds = g2.drivers || [];
+      const sum = k => ds.reduce((a, d) => a + (d[k] || 0), 0);
+      const past = g2.history || [];
+      const done = (g2.results || []).filter(r => r.season === g2.season).length;
+      g2.career = {
+        est: past.length + done > 0,      // 途中から数えはじめた（去った人のぶんが入っていない）
+        rounds: past.length * D.RACES + done,
+        starts: sum('races'), wins: sum('wins'), podiums: sum('podiums'),
+        poles: sum('poles'), fl: sum('fastestLaps'), dnfs: sum('dnfs'), oneTwo: 0,
+        pts: past.reduce((a, h) => a + (h.points || 0), 0) + (g2.points || 0),
+        best: ds.reduce((a, d) => Math.min(a, d.best || 99), 99)
+      };
+    }
+    return g2.career;
+  }
+  /* 1戦ぶんを通算に足す。applyResult から、選手権のレースのときだけ呼ぶ */
+  function careerNote(g2, res) {
+    const c = careerOf(g2);
+    const mine = ((res && res.classified) || []).filter(e => e.isPlayer);
+    if (!mine.length) return c;
+    c.rounds++;
+    mine.forEach(e => {
+      c.starts++;
+      c.pts += e.points || 0;
+      if (e.grid === 1) c.poles++;
+      if (res.fastestLap && res.fastestLap.id === e.id) c.fl++;
+      if (e.dnf) { c.dnfs++; return; }
+      if (e.pos === 1) c.wins++;
+      if (e.pos <= 3) c.podiums++;
+      if (e.pos < (c.best || 99)) c.best = e.pos;
+    });
+    if (mine.length >= 2 && mine.every(e => !e.dnf && e.pos <= 2)) c.oneTwo++;
+    return c;
+  }
+  /* いま走っている人と、殿堂の人を、通算成績でひと並びにする */
+  function allTimeDrivers(g2) {
+    const rows = [];
+    const add = (d, o) => rows.push(Object.assign({
+      name: d.name, face: d.face, age: d.age,
+      races: d.races || 0, wins: d.wins || 0, podiums: d.podiums || 0,
+      poles: d.poles || 0, fl: d.fastestLaps || 0, titles: d.titles || 0,
+      pts: Math.round((d.cpts || 0) + (d.seasonPoints || 0))
+    }, o));
+    [].concat(g2.drivers || [], g2.reserve ? [g2.reserve] : []).filter(Boolean).forEach(d =>
+      add(d, { team: teamLabel(g2), color: g2.color, mine: true, active: true }));
+    (g2.rivals || []).forEach(t => (t.drivers || []).forEach(d =>
+      add(d, { team: t.name, color: t.color, mine: false, active: true })));
+    (g2.hall || []).forEach(e => rows.push(Object.assign({}, e, { active: false })));
+    rows.sort((a, b) => (b.wins - a.wins) || (b.titles - a.titles) ||
+                        (b.podiums - a.podiums) || (b.pts - a.pts));
+    return rows;
   }
 
   /* ---------- カレンダー ---------- */
@@ -4494,6 +4862,8 @@ GP.state = (function () {
     rollEraFit(g);
     // 最初から若手を1人抱えている
     g.youth = [makeYouth(1)];
+    g.hall = [];
+    careerOf(g);
     return g;
   }
 
@@ -5363,6 +5733,10 @@ GP.state = (function () {
         g.research = {};
       }
       if (!g.ideas) g.ideas = [];
+      /* 殿堂とチームの通算はあとから入れたもの。
+         通算は、最初のレースを足す前に起こしておく（二重に数えないため） */
+      if (!g.hall) g.hall = [];
+      careerOf(g);
       /* ライバルの水準を、世代の器を基準にした物差しへ乗せ替えた。
          古いセーブは低いままなので、ここで一度だけ高さを揃える。
          向きの配分はそのチームらしさなので、比だけ保って伸ばす   */
@@ -5435,7 +5809,7 @@ GP.state = (function () {
     briefFind, fixOdds, dataOdds,
     schoolList, schoolOpen, courseOpen, enrol, tickSchool, personOf,
     joinFIA, fiaFavor, fiaWarmAll, fiaVisit, fiaDrift,
-    makeRivalStaff, poachFee, poachAttempt, keepStaff, loseStaff, makeRivals, developRivals, tickRivalOwners, rivalCarry, driverRating, resetNames, growStaff,
+    makeRivalStaff, poachFee, poachAttempt, keepStaff, loseStaff, makeRivals, rollRivals, rivalSub, rivalAgeMul, hallAdd, seasonRecord, closeSeason, careerOf, careerNote, allTimeDrivers, fameBonus, developRivals, tickRivalOwners, rivalCarry, driverRating, resetNames, growStaff,
     diffOf, potOf, rollPotential, renegotiate, makeYouth, youthSlots, growYouth, promoteYouth,
     costCap, capSpent, capLeft, capRatio, spendCapped, settleCap, devRate, repairBill,
     techLv, techProg, techDef, techList, techStep, techCost, advanceTech,

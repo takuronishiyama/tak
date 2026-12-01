@@ -3,7 +3,7 @@
    ホーム画面に追加したあとは、通信なしで起動できる
    ========================================================= */
 /* CACHE と SHELL は build.js が index.html から書き直す。手で足さなくていい */
-const CACHE = 'gp-monogatari-184b3210';
+const CACHE = 'gp-monogatari-4194edb2';
 const SHELL = [
   './',
   './index.html',

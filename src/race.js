@@ -3804,9 +3804,13 @@ GP.race = (function () {
     g.fans = Math.max(120, g.fans + fanDelta);
     g.rp += (sp ? sp.rp : 8) + Math.round(S.analystPower(g) * 2) + sponsorRp;
 
+    // チームの通算。人が入れ替わっても残るように、チームの側でも数える
+    if (!sp) S.careerNote(g, res);
     res.reward = { prize, sponsorIncome, sponsorRp, sponsorFans, fanDelta, merch, puFee, paidFee, notes };
     if (!sp) g.results.push({
-      season: g.season, round: res.trackIndex + 1, track: res.track.name,
+      /* 第何戦か。以前はコースの通し番号を入れていたので、
+         大会の顔ぶれが入れ替わる年に「第17戦」が出ていた   */
+      season: g.season, round: (g.nextRace || 0) + 1, track: res.track.name,
       weather: res.weather.name,
       rows: res.classified.slice(0, 22).map(e => ({
         pos: e.pos, name: e.driver.name, team: e.team.name, color: e.color,

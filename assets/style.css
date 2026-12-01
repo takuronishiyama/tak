@@ -565,6 +565,8 @@ table.rank.grid td.dim{opacity:.35}
        border-radius:8px;padding:5px 7px;margin-top:6px;font-size:11px;line-height:1.5}
 .quote .face{width:30px;height:30px}
 .quote em{font-style:normal;display:block;font-size:9px;opacity:.7;margin-bottom:1px}
+/* 殿堂。うちで走った人は、枠の色で分かるように */
+.quote.hallme{border-left:5px solid var(--yellow)}
 .skills{display:flex;gap:3px;flex-wrap:wrap;margin-bottom:5px}
 .skill{background:var(--sky);border:2px solid var(--ink);border-radius:4px;
        font-size:9px;padding:0 5px;white-space:nowrap}

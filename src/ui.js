@@ -469,7 +469,9 @@ GP.ui = (function () {
       '<span>調子 <b class="' + (d.form >= 108 ? 'good' : d.form <= 88 ? 'bad' : '') + '">' + formLabel(d.form) + '</b></span>' +
       '<span>今季 <b>' + d.seasonPoints + 'pt</b></span>' +
       '</div>' +
-      '<div class="drv-sal">給料 ' + money(d.salary) + '万/週</div>' +
+      '<div class="drv-sal">給料 ' + money(d.salary) + '万/週' +
+        ((d.races || 0) > 0 ? '　通算 ' + d.races + '戦 ' + (d.wins || 0) + '勝' +
+          (d.titles ? '・王者 ' + d.titles + '回' : '') : '') + '</div>' +
       '</div>';
   }
   /* =========================================================
@@ -842,9 +844,18 @@ GP.ui = (function () {
       });
     });
 
+    /* 勝ち数などは今季の結果から数える。
+       ドライバーが持っている数字は通算なので、ここに出すと年をまたいで混ざる
+       （通算は「記録」のほうに出している）                              */
     const stats = {};
-    g.drivers.forEach(d => { stats[d.name] = d; });
-    g.rivals.forEach(t => t.drivers.forEach(d => { stats[d.name] = d; }));
+    rounds.forEach(r => r.rows.forEach(row => {
+      const s = stats[row.name] = stats[row.name] || { wins: 0, podiums: 0, poles: 0, fastestLaps: 0 };
+      if (row.grid === 1) s.poles++;
+      if (row.fl) s.fastestLaps++;
+      if (row.dnf) return;
+      if (row.pos === 1) s.wins++;
+      if (row.pos <= 3) s.podiums++;
+    }));
 
     const rows = S.driverTable(g);
     h += '<div class="tablewrap"><table class="rank champ"><tr>' +

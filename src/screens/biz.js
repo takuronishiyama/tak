@@ -265,7 +265,8 @@ GP.screens.biz = function (A) {
       '<p class="desc">' +
         (pr.next ? '次のランク「' + pr.next.icon + pr.next.name + '」まで あと ' +
                    money(pr.need) + '。上がるごとにスキルポイントが' + D.FAME.spPerRank + 'つ手に入ります。'
-                 : '最高ランクに到達しています。') +
+                 : '最高ランクに到達しています。ここから先は、名声 ' + money(D.FAME.overEvery) +
+                   ' ごとにスキルポイントが1つ入ります（全部の段を取りきるまで）。') +
       '</p>' +
       '<div class="sub small">名声が貯まること</div>' +
       '<p class="desc">下の数字が、そのまま名声の計算に使われています。</p>' +
@@ -363,6 +364,114 @@ GP.screens.biz = function (A) {
       '<div class="ownernow">' + rows.join('') + '</div>';
   }
 
+  /* =======================================================
+     記録
+     今季の結果、歴代の王者、チームの通算、勝ち星の多い人、殿堂。
+     ライバルのドライバーが年をまたいで走り続けるようになったので、
+     誰と戦ってきたのかがここに積もっていく。
+     ======================================================= */
+  function recordsHTML() {
+    const chip = c => '<span class="rk-chip" style="background:' + (c || '#888') + '"></span>';
+    let h = '<div class="sub">今季の結果</div>';
+    if (!g.results.length) h += '<p class="desc">まだ走っていません。</p>';
+    g.results.slice().reverse().forEach(r => {
+      const mine = r.rows.filter(x => x.isPlayer);
+      h += '<div class="hist"><b>第' + r.round + '戦 ' + esc(r.track) + '</b> <small>' + r.weather + '</small><br>' +
+        mine.map(m => (m.dnf ? 'DNF' : m.pos + '位') + ' ' + esc(m.name) + (m.pts ? '（+' + m.pts + 'pt）' : '')).join(' ／ ') + '</div>';
+    });
+
+    // ---- 歴代チャンピオン ----
+    h += '<div class="sub">🏆 歴代チャンピオン</div>';
+    if (!g.history.length) {
+      h += '<p class="desc">まだ1シーズンも終えていません。</p>';
+    } else {
+      h += '<div class="tablewrap"><table class="rank champ"><tr><th>年</th>' +
+        '<th class="nm">ドライバーズ</th><th class="nm">コンストラクターズ</th><th>うち</th></tr>';
+      g.history.slice().reverse().forEach(x => {
+        const cd = x.champD, ct = x.champT;
+        h += '<tr class="' + ((cd && cd.mine) || (ct && ct.mine) ? 'me' : '') + '"><td>S' + x.season + '</td>' +
+          '<td class="nm">' + (cd ? chip(cd.color) + esc(cd.name) +
+            ' <small>' + cd.pts + 'pt・' + cd.wins + '勝</small>' : '—') + '</td>' +
+          '<td class="nm">' + (ct ? chip(ct.color) + esc(ct.name) + ' <small>' + ct.pts + 'pt</small>' : '—') + '</td>' +
+          '<td>' + x.rank + '位 <small>' + x.points + 'pt</small></td></tr>';
+      });
+      h += '</table></div>';
+      if (g.history.some(x => !x.champD)) {
+        h += '<p class="desc">王者の名前を残しはじめる前の年は、うちの順位だけが載っています。</p>';
+      }
+      const tt = (g.rivals || []).filter(t => t.titles > 0)
+        .map(t => ({ name: t.name, color: t.color, n: t.titles }))
+        .concat(g.titles.teams > 0 ? [{ name: S.teamLabel(g), color: g.color, n: g.titles.teams, me: true }] : [])
+        .sort((a, b) => b.n - a.n);
+      if (tt.length) {
+        h += '<p class="desc">コンストラクターズを獲った回数：' +
+          tt.map(t => chip(t.color) + (t.me ? '<b>' + esc(t.name) + '</b>' : esc(t.name)) + ' ' + t.n + '回').join('　') + '</p>';
+      }
+    }
+
+    // ---- チームの通算 ----
+    const c = S.careerOf(g);
+    const box = (k, v) => '<div>' + k + '<b>' + v + '</b></div>';
+    h += '<div class="sub">📊 チームの通算</div>' +
+      '<div class="rewardbox">' +
+      box('出走', c.rounds + '戦') + box('優勝', c.wins) + box('表彰台', c.podiums) +
+      box('ポール', c.poles) + box('最速ラップ', c.fl) + box('1-2フィニッシュ', c.oneTwo) +
+      box('獲得ポイント', c.pts) +
+      box('タイトル', 'チーム ' + g.titles.teams + '／個人 ' + g.titles.drivers) +
+      '</div>';
+    if (g.history.length) {
+      const best = g.history.slice().sort((a, b) => (a.rank - b.rank) || (b.points - a.points))[0];
+      h += '<p class="desc">いちばん良かった年は シーズン' + best.season +
+        '（コンストラクターズ ' + best.rank + '位・' + best.points + 'pt）。' +
+        (c.best < 99 ? '決勝の最高位は ' + c.best + '位。' : '') + '</p>';
+    }
+    if (c.est) {
+      h += '<p class="desc">この通算は、数えはじめた時点で在籍していた人の成績から起こしています。' +
+        'それより前に去った人のぶんは入っていません。</p>';
+    }
+
+    // ---- 勝ち星の多い人 ----
+    const all = S.allTimeDrivers(g).filter(x => x.wins > 0 || x.titles > 0).slice(0, 12);
+    h += '<div class="sub">🏅 通算の勝ち星</div>';
+    if (!all.length) {
+      h += '<p class="desc">まだ誰も勝っていません。</p>';
+    } else {
+      h += '<div class="tablewrap"><table class="rank champ"><tr><th>#</th><th class="nm">ドライバー</th>' +
+        '<th class="nm">いま</th><th>出走</th><th title="優勝">🏆</th><th title="表彰台">🥉</th>' +
+        '<th title="ポールポジション">P</th><th title="ファステストラップ">⚡</th><th title="王者">👑</th></tr>';
+      all.forEach((x, i) => {
+        h += '<tr class="' + (x.mine ? 'me' : '') + '"><td>' + (i + 1) + '</td>' +
+          '<td class="nm">' + esc(x.name) + '</td>' +
+          '<td class="nm">' + (x.active ? chip(x.color) + esc(x.team)
+                                       : '<small>S' + x.season + ' まで</small>') + '</td>' +
+          '<td>' + x.races + '</td><td class="pt">' + x.wins + '</td><td>' + x.podiums + '</td>' +
+          '<td>' + x.poles + '</td><td>' + x.fl + '</td><td>' + (x.titles || '') + '</td></tr>';
+      });
+      h += '</table></div>' +
+        '<p class="desc">いま走っている人と、走り終えた人をひと並びにしています。</p>';
+    }
+
+    // ---- 殿堂 ----
+    const WHY = { retire: '引退', drop: 'シートを失う', release: '契約終了' };
+    const hall = (g.hall || []).slice().sort((a, b) =>
+      ((b.mine ? 1 : 0) - (a.mine ? 1 : 0)) || (b.titles - a.titles) || (b.wins - a.wins) || (b.season - a.season));
+    h += '<div class="sub">🏛️ 殿堂</div>';
+    if (!hall.length) {
+      h += '<p class="desc">まだ誰も去っていません。走り終えた人の名前が、ここに残ります。</p>';
+    } else {
+      h += '<p class="desc">うちで走った人は全員。よそのチームからは、勝った人、表彰台に3度立った人、8年ぶん（96戦）を走りきった人が残ります。</p>';
+      hall.slice(0, 40).forEach(e => {
+        h += '<div class="quote' + (e.mine ? ' hallme' : '') + '">' + U.face(e, 30) + '<span>' +
+          '<em>シーズン' + e.season + ' ' + (WHY[e.why] || '') + '・' + e.age + '歳／' + esc(e.team) + '</em>' +
+          '<b>' + esc(e.name) + '</b>　' + e.races + '戦 ' + e.wins + '勝・表彰台 ' + e.podiums + '回' +
+          (e.poles ? '・ポール ' + e.poles + '回' : '') +
+          (e.titles ? '・<b>王者 ' + e.titles + '回</b>' : '') + '</span></div>';
+      });
+      if (hall.length > 40) h += '<p class="desc">ほか ' + (hall.length - 40) + '人。</p>';
+    }
+    return h;
+  }
+
   /* 名声を足し、ランクが上がったら知らせる */
   function grantFame(n, why) {
     if (!n) return;
@@ -376,6 +485,12 @@ GP.screens.biz = function (A) {
       GP.sound.play('win');
     } else if (why) {
       U.log(g, '⭐ 名声 +' + n + '（' + why + '）');
+    }
+    // 最高ランクのあとも、積み上げた名声がスキルポイントになる
+    const bonus = S.fameBonus(g);
+    if (bonus > 0) {
+      U.toast('👑 名声が積み上がった。スキルP +' + bonus, 'good');
+      U.log(g, '👑 伝説のその先へ。積み上げた名声で、スキルポイント +' + bonus + '。', 'good');
     }
   }
 
@@ -858,17 +973,7 @@ GP.screens.biz = function (A) {
       body += U.standings(g);
       body += '<div class="sub">🔎 ライバルの動向</div>' + rivalTrends();
     } else if (infoTab === 'log') {
-      body += '<div class="sub">今季のレース結果</div>';
-      if (!g.results.length) body += '<p class="desc">まだレースがありません。</p>';
-      g.results.slice().reverse().forEach(r => {
-        const mine = r.rows.filter(x => x.isPlayer);
-        body += '<div class="hist"><b>第' + r.round + '戦 ' + esc(r.track) + '</b> <small>' + r.weather + '</small><br>' +
-          mine.map(m => (m.dnf ? 'DNF' : m.pos + '位') + ' ' + esc(m.name) + (m.pts ? '（+' + m.pts + 'pt）' : '')).join(' ／ ') + '</div>';
-      });
-      body += '<div class="sub">チームの歩み</div>';
-      if (!g.history.length) body += '<p class="desc">まだ1シーズンも終えていません。</p>';
-      g.history.forEach(h => { body += '<div class="hist">シーズン' + h.season + '：コンストラクターズ ' + h.rank + '位（' + h.points + 'pt）</div>'; });
-      body += '<div class="sub">通算タイトル</div><p class="desc">コンストラクターズ ' + g.titles.teams + ' 回／ドライバーズ ' + g.titles.drivers + ' 回</p>';
+      body += recordsHTML();
     }
     /* ---- 設定 ----
        セーブ・難易度・最初から。前は「記録」の下と足元のボタンに散っていて、
