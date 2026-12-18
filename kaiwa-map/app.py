@@ -108,6 +108,7 @@ class Board:
         self.decided: list[str] = []
         self.open: list[str] = []
         self.current_topic: int | None = None
+        self.tasks: list[dict] = []          # やること {who, what, due}
         self.overall: list[str] = []         # ここまでの議論全体の要約（箇条書き。周期ごとに書き直す）
         self.digests: list[dict] = []        # 確定した「直近の要約」{from, to, text}（from/to は発言ID）
         self.pending: dict | None = None     # まだ発言が続いている区間の要約（次の周期で書き直す）
@@ -195,6 +196,7 @@ class Board:
             "phase": self.phase or self.motion(),
             "decided": self.decided,
             "open": self.open,
+            "tasks": self.tasks,
             "overall": self.overall,
             "digests": self.digests + ([self.pending] if self.pending else []),
             "status": self.status,
@@ -214,6 +216,7 @@ INSIGHT_SYSTEM = """あなたは進行中の会議をリアルタイムで整理
 - phase: 議論のいまの状態を選択肢から1つ。
 - decided: ここまでに合意・決定したこと（短い箇条書き、なければ空）。はっきり合意した発言があるものだけ。
 - open: まだ決まっていない論点（短い箇条書き、なければ空）。
+- tasks: 誰かが引き受けた、または頼まれた作業（やること）。who は担当者（渡された話者名。分からなければ空文字）、what は作業内容、due は期限（発言になければ空文字）。発言にあるものだけを挙げ、すでに挙げたものは消さずに残す。
 - overall: ここまでの議論全体の要約を、話の流れの順に3〜6個の箇条書きで（各1文）。「これまでの要約」を土台に、新しい発言で加わった点・変わった点を反映して書き直す。前半の内容も消さず、短くまとめて残す。
 - recent: 「要約する発言」に並んだ発言で何が話されたかを1〜2文で。誰が何を言ったかが分かるように書く。
 - speakers: 各話者がどんな立場・関心で発言しているかを1文ずつ。発言から読み取れることだけを書き、推測で人物像を作らない。
@@ -239,6 +242,15 @@ INSIGHT_SCHEMA = {
         "phase": {"type": "string", "enum": ["広げている", "深めている", "まとめに向かっている", "意見が割れている", "停滞している"]},
         "decided": {"type": "array", "items": {"type": "string"}},
         "open": {"type": "array", "items": {"type": "string"}},
+        "tasks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"who": {"type": "string"}, "what": {"type": "string"}, "due": {"type": "string"}},
+                "required": ["who", "what", "due"],
+                "additionalProperties": False,
+            },
+        },
         "speakers": {
             "type": "array",
             "items": {
@@ -249,7 +261,7 @@ INSIGHT_SCHEMA = {
             },
         },
     },
-    "required": ["topics", "now", "overall", "recent", "direction", "phase", "decided", "open", "speakers"],
+    "required": ["topics", "now", "overall", "recent", "direction", "phase", "decided", "open", "tasks", "speakers"],
     "additionalProperties": False,
 }
 
@@ -271,7 +283,7 @@ def insight_payload(board: Board) -> str:
               for t in board.topics]
     recent = [f'[話題{u["topic"]}] {line(u)}' for u in board.utts[-15:]]
     a, b = digest_range(board)
-    return json.dumps({"これまでの要約": board.overall, "話題": topics, "直近の流れ": recent, "要約する発言": [line(u) for u in board.utts[a : b + 1]]},
+    return json.dumps({"これまでの要約": board.overall, "これまでのタスク": board.tasks, "話題": topics, "直近の流れ": recent, "要約する発言": [line(u) for u in board.utts[a : b + 1]]},
                       ensure_ascii=False, indent=1)
 
 
@@ -313,6 +325,7 @@ async def insight_loop(board: Board, dirty: asyncio.Event, publish, enabled: boo
                         board.topics[t["id"]]["summary"] = t["summary"]
                 board.now, board.direction, board.phase = data["now"], data["direction"], data["phase"]
                 board.decided, board.open = data["decided"], data["open"]
+                board.tasks = [t for t in data["tasks"] if t["what"].strip()]
                 board.overall = [x.strip() for x in data["overall"] if x.strip()] or board.overall
                 board.stances = {s["name"]: s["stance"] for s in data["speakers"]}
                 # 直近の要約：発言がたまるまでは同じ区間を書き直し、たまったら確定して次の区間へ
