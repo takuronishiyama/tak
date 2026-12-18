@@ -287,19 +287,101 @@ def insight_payload(board: Board) -> str:
                       ensure_ascii=False, indent=1)
 
 
-async def insight_loop(board: Board, dirty: asyncio.Event, publish, enabled: bool = True):
-    if not enabled:
+LOCAL_HINT = """
+
+出力は次の形の JSON だけにしてください。説明や前置きは書かないでください。
+{"topics": [{"id": 0, "label": "…", "summary": "…"}], "now": "…", "overall": ["…"], "recent": "…", "direction": "…",
+ "phase": "深めている", "decided": ["…"], "open": ["…"], "tasks": [{"who": "…", "what": "…", "due": ""}],
+ "speakers": [{"name": "…", "stance": "…"}]}"""
+PHASES = INSIGHT_SCHEMA["properties"]["phase"]["enum"]
+
+
+class Fatal(Exception):
+    """やり直しても直らない失敗（認証エラーなど）。"""
+
+
+def apply_insight(board: Board, data: dict, a: int, b: int, first: dict | None) -> None:
+    """AI の返事を地図に反映する。小さなモデルは項目を落とすことがあるので、あるものだけ使う。"""
+    strs = lambda v: [x.strip() for x in (v if isinstance(v, list) else []) if isinstance(x, str) and x.strip()]
+    for t in data.get("topics") or []:
+        if isinstance(t, dict) and isinstance(t.get("id"), int) and 0 <= t["id"] < len(board.topics):
+            if t.get("label"):
+                board.topics[t["id"]]["label"] = str(t["label"])
+            if t.get("summary"):
+                board.topics[t["id"]]["summary"] = str(t["summary"])
+    board.now = str(data.get("now") or board.now)
+    board.direction = str(data.get("direction") or board.direction)
+    if data.get("phase") in PHASES:
+        board.phase = data["phase"]
+    if "decided" in data:
+        board.decided = strs(data["decided"])
+    if "open" in data:
+        board.open = strs(data["open"])
+    if isinstance(data.get("tasks"), list):
+        board.tasks = [{"who": str(t.get("who") or ""), "what": str(t["what"]).strip(), "due": str(t.get("due") or "")}
+                       for t in data["tasks"] if isinstance(t, dict) and str(t.get("what") or "").strip()]
+    board.overall = strs(data.get("overall")) or board.overall
+    if isinstance(data.get("speakers"), list):
+        board.stances = {str(x["name"]): str(x["stance"]) for x in data["speakers"]
+                         if isinstance(x, dict) and x.get("name") and x.get("stance")}
+    # 直近の要約：発言がたまるまでは同じ区間を書き直し、たまったら確定して次の区間へ
+    recent = str(data.get("recent") or "").strip()
+    if first is not None and recent and a < len(board.utts) and board.utts[a] is first:
+        board.pending = {"from": a, "to": b, "text": recent}
+        if b - a + 1 >= DIGEST_UTTS or board.utts[b]["t"] - first["t"] > DIGEST_SECONDS:
+            board.digests.append(board.pending)
+            board.pending = None
+
+
+async def insight_loop(board: Board, dirty: asyncio.Event, publish, args):
+    """意味づけ（話題名・要約・タスクなど）を AI に頼む。--llm なら Mac の中のモデル、そうでなければ Claude。"""
+    board.status["ai"] = False
+    if args.llm is not None:
+        import llm
+
+        found = [(n, b, ms) for n, b, ms in await asyncio.to_thread(llm.detect, args.llm or None) if ms]
+        if not found:
+            board.status["claude"] = "ローカルLLMが見つかりません"
+            print("[llm] 接続先かモデルが見つかりません。python llm.py --check で確かめてください。")
+            return
+        name, base, ms = found[0]
+        model = args.llm_model or ms[0]
+        label = f"ローカルLLM（{model}）"
+        print(f"[llm] {name} の {model} を使います（会話の内容は Mac の外に出ません）。")
+
+        async def ask(payload: str):
+            return await asyncio.to_thread(llm.chat, base, model, INSIGHT_SYSTEM + LOCAL_HINT, payload, INSIGHT_SCHEMA)
+    elif args.local:
         board.status["claude"] = "オフ（ローカルのみ）"
         return
-    try:
-        import anthropic
+    else:
+        try:
+            import anthropic
 
-        client = anthropic.AsyncAnthropic()
-    except Exception as e:
-        board.status["claude"] = "未接続（認証情報なし）"
-        print(f"[claude] 使えません: {e}")
-        return
-    board.status["claude"] = CLAUDE_MODEL
+            client = anthropic.AsyncAnthropic()
+        except Exception as e:
+            board.status["claude"] = "未接続（認証情報なし）"
+            print(f"[claude] 使えません: {e}")
+            return
+        label = CLAUDE_MODEL
+
+        async def ask(payload: str):
+            try:
+                resp = await client.messages.create(
+                    model=CLAUDE_MODEL,
+                    max_tokens=8000,
+                    system=INSIGHT_SYSTEM,
+                    messages=[{"role": "user", "content": payload}],
+                    output_config={"effort": "low", "format": {"type": "json_schema", "schema": INSIGHT_SCHEMA}},
+                )
+            except (anthropic.AuthenticationError, anthropic.PermissionDeniedError, TypeError) as e:
+                raise Fatal(f"認証エラー: {e}")
+            if resp.stop_reason in ("refusal", "max_tokens"):
+                print(f"[claude] 応答が途中で止まりました: {resp.stop_reason}")
+                return None
+            return json.loads(next(b.text for b in resp.content if b.type == "text"))
+
+    board.status["claude"], board.status["ai"] = label, True
     while True:
         await dirty.wait()
         dirty.clear()
@@ -308,42 +390,19 @@ async def insight_loop(board: Board, dirty: asyncio.Event, publish, enabled: boo
         a, b = digest_range(board)
         first = board.utts[a] if a <= b else None  # すべて要約済みなら None
         try:
-            resp = await client.messages.create(
-                model=CLAUDE_MODEL,
-                max_tokens=8000,
-                system=INSIGHT_SYSTEM,
-                messages=[{"role": "user", "content": insight_payload(board)}],
-                output_config={"effort": "low", "format": {"type": "json_schema", "schema": INSIGHT_SCHEMA}},
-            )
-            if resp.stop_reason in ("refusal", "max_tokens"):
-                print(f"[claude] 応答が途中で止まりました: {resp.stop_reason}")
-            else:
-                data = json.loads(next(b.text for b in resp.content if b.type == "text"))
-                for t in data["topics"]:
-                    if 0 <= t["id"] < len(board.topics):
-                        board.topics[t["id"]]["label"] = t["label"]
-                        board.topics[t["id"]]["summary"] = t["summary"]
-                board.now, board.direction, board.phase = data["now"], data["direction"], data["phase"]
-                board.decided, board.open = data["decided"], data["open"]
-                board.tasks = [t for t in data["tasks"] if t["what"].strip()]
-                board.overall = [x.strip() for x in data["overall"] if x.strip()] or board.overall
-                board.stances = {s["name"]: s["stance"] for s in data["speakers"]}
-                # 直近の要約：発言がたまるまでは同じ区間を書き直し、たまったら確定して次の区間へ
-                if first is not None and data["recent"].strip() and a < len(board.utts) and board.utts[a] is first:
-                    board.pending = {"from": a, "to": b, "text": data["recent"].strip()}
-                    if b - a + 1 >= DIGEST_UTTS or board.utts[b]["t"] - first["t"] > DIGEST_SECONDS:
-                        board.digests.append(board.pending)
-                        board.pending = None
-                board.status["claude"] = CLAUDE_MODEL
+            data = await ask(insight_payload(board))
+            if data is not None:
+                apply_insight(board, data, a, b, first)
+                board.status["claude"] = label
                 await publish()
-        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError, TypeError) as e:
-            board.status["claude"] = "未接続（APIキーを確認）"
-            print(f"[claude] 認証エラーのため停止します: {e}")
+        except Fatal as e:
+            board.status["claude"], board.status["ai"] = "未接続（APIキーを確認）", False
+            print(f"[ai] 停止します: {e}")
             await publish()
             return
-        except anthropic.APIError as e:  # 一時的な失敗は次の周期でやり直す
+        except Exception as e:  # 一時的な失敗は次の周期でやり直す
             board.status["claude"] = "一時的に失敗（再試行します）"
-            print(f"[claude] {type(e).__name__}: {e}")
+            print(f"[ai] {type(e).__name__}: {e}")
             dirty.set()
         await asyncio.sleep(INSIGHT_INTERVAL)
 
@@ -458,7 +517,7 @@ def build_app(args) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app):
-        tasks = [asyncio.create_task(insight_loop(board, dirty, publish, not args.local))]
+        tasks = [asyncio.create_task(insight_loop(board, dirty, publish, args))]
         if args.demo:
             board.status["source"] = "サンプル再生"
             tasks.append(asyncio.create_task(demo()))
@@ -527,6 +586,9 @@ if __name__ == "__main__":
                    help="文字起こしの方式。auto は mlx を試し、だめなら faster（CPU）に切り替える")
     p.add_argument("--device", default=None, help="入力デバイス名または番号（既定はシステムの既定マイク）")
     p.add_argument("--local", action="store_true", help="Claude に何も送らず、Mac の中だけで動かす")
+    p.add_argument("--llm", nargs="?", const="", default=None, metavar="URL",
+                   help="要約などを Mac の中のモデル（Ollama / LM Studio）に頼む。URL 省略時は自動で探す")
+    p.add_argument("--llm-model", default=None, help="--llm で使うモデル名（省略時は最初に見つかったもの）")
     p.add_argument("--no-log", action="store_true", help="発言ログをファイルに保存しない")
     p.add_argument("--resume", nargs="?", const="", default=None, metavar="LOG",
                    help="前回の発言ログから地図を復元して続ける（ファイル省略時は logs/ の最新）")

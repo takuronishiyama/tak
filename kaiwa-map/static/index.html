@@ -648,8 +648,8 @@ function render() {
   if (!state) return;
   if (selected !== null && !state.topics[selected]) selected = null;
   $("#empty").style.display = state.utts.length ? "none" : "grid";
-  const s = state.status, ai = s.claude.startsWith("claude");
-  const wait = ai ? "（整理中…）" : "Claude に接続すると表示されます";
+  const s = state.status, ai = s.ai !== undefined ? s.ai : s.claude.startsWith("claude");
+  const wait = ai ? "（整理中…）" : "要約AIにつなぐと表示されます";
   $("#status").innerHTML = `<span>入力 <b>${esc(s.source)}</b></span><span>意味づけ <b>${esc(s.claude)}</b></span>` +
     `<span>ベクトル <b>${esc(s.embedder)}</b></span><button id="reset">リセット</button>`;
   $("#reset").onclick = () => confirm("地図と発言ログを消して最初からにしますか？") && send({type: "reset"});
