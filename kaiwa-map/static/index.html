@@ -173,7 +173,7 @@
       <span class="gap"></span><span class="muted">別ウインドウ</span>
       <button id="openDash">ダッシュボード</button><button id="openTopics">話題一覧</button>
       <span class="gap"></span><button id="themeBtn" title="配色を切り替える"></button>
-      <button id="finish" class="primary" title="ここまでのまとめを Word 文書（docx）で保存します。記録は消えません">終了（まとめを出力）</button></div>
+      <button id="finish" class="primary" title="ここまでのまとめ（docx）と文字起こし全文（テキスト）を保存します。記録は消えません">終了（まとめを出力）</button></div>
     <div id="status"></div>
   </div>
 </header>
@@ -736,7 +736,9 @@ function topicsInOrder() {   // 出てきた順の話題と、それぞれの始
 // 文字起こし（テキスト）：1行に1発言。時刻・話者つき
 function transcript() {
   const u = state.utts, day = new Date(u[0].t * 1000);
-  return [`会話マップ 文字起こし ${day.getFullYear()}/${day.getMonth() + 1}/${day.getDate()} ${clock(u[0].t)}〜${clock(u[u.length - 1].t)}`, "",
+  return [`会話マップ 文字起こし ${day.getFullYear()}/${day.getMonth() + 1}/${day.getDate()} ${clock(u[0].t)}〜${clock(u[u.length - 1].t)}`,
+    `話者: ${state.speakers.filter(p => p.count).map(p => p.name).join("、")}`,
+    "（音声認識による文字起こしです。誤変換や言い淀みを含みます。各行は [時刻] 話者: 発言 です）", "",
     ...u.map(x => `[${clock(x.t)}] ${x.speaker}: ${x.text}`), ""].join("\n");
 }
 
@@ -914,7 +916,9 @@ themeLabel();
 $("#openTopics").onclick = () => window.open("/static/topics.html", "kaiwa-topics", "width=1200,height=820");
 $("#finish").onclick = () => {
   if (!state || !state.utts.length) return alert("まだ発言がありません");
-  if (confirm("ここまでの内容を「まとめ」として Word 文書（docx）で保存します。\n記録は消えず、このあとも続けて使えます。")) download(summaryDocx(), "docx", "kaiwa-matome");
+  if (!confirm("ここまでの「まとめ」（Word 文書）と「文字起こし全文」（テキスト）の2つを保存します。\n記録は消えず、このあとも続けて使えます。")) return;
+  download(summaryDocx(), "docx", "kaiwa-matome");
+  setTimeout(() => download(new Blob([transcript()], {type: "text/plain"}), "txt", "kaiwa-mojiokoshi"), 700);   // 続けて2つ目を保存
 };
 document.querySelectorAll("[data-save]").forEach(b => b.onclick = () => {
   if (!state || !state.utts.length) return alert("まだ発言がありません");
