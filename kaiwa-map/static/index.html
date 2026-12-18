@@ -4,11 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>会話マップ</title>
+<link rel="stylesheet" href="/static/theme.css">
 <style>
-  :root {
-    --bg: #14161b; --panel: #1b1e25; --card: #1b1e25ee; --line: #2c313b; --text: #e3e6ec; --muted: #8b93a3;
-    --accent: #ffd866;
-  }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { background: var(--bg); color: var(--text); display: flex; overflow: hidden;
@@ -24,13 +21,13 @@
   #now { font-size: 17px; font-weight: 600; line-height: 1.5; }
   #dir { font-size: 17px; font-weight: 600; line-height: 1.5; color: var(--accent); }
   #phase { display: inline-block; margin-left: 8px; padding: 0 9px; border-radius: 10px; font-size: 11px; letter-spacing: 0;
-    background: var(--accent); color: #14161b; font-weight: 700; vertical-align: 1px; }
+    background: var(--accent); color: var(--bg); font-weight: 700; vertical-align: 1px; }
   #phase:empty { display: none; }
   #recent { grid-column: 1 / -1; margin-top: 4px; }
   #words { display: flex; flex-wrap: wrap; gap: 6px; min-height: 26px; }
   #words span { padding: 1px 10px; border-radius: 12px; border: 1px solid; font-size: 13px; white-space: nowrap; }
-  #words span.new { font-weight: 700; color: #14161b !important; }
-  .kw { text-anchor: middle; fill: #c3c9d6; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
+  #words span.new { font-weight: 700; color: var(--bg) !important; }
+  .kw { text-anchor: middle; fill: var(--text2); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
 
   /* 下：話題の移り変わり */
   #flow { left: 14px; right: 14px; bottom: 14px; padding: 10px 14px 8px; }
@@ -42,7 +39,7 @@
   #legend i { display: inline-block; vertical-align: middle; margin-right: 5px; }
 
   #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
-  #tip { position: absolute; max-width: 320px; padding: 8px 10px; background: #000d; border: 1px solid var(--line);
+  #tip { position: absolute; max-width: 320px; padding: 8px 10px; background: var(--tip); border: 1px solid var(--line);
     border-radius: 6px; pointer-events: none; display: none; font-size: 13px; z-index: 5; }
 
   aside { width: 340px; flex: none; background: var(--panel); border-left: 1px solid var(--line);
@@ -57,8 +54,8 @@
   ul:last-child { margin-bottom: 0; }
   .sp { display: grid; grid-template-columns: 12px auto 1fr 28px; gap: 8px; align-items: center;
     padding: 3px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer; }
-  .sp:hover { background: #ffffff0d; }
-  .sp.cur { background: #ffffff14; }
+  .sp:hover { background: var(--hover); }
+  .sp.cur { background: var(--hover2); }
   .sp .dot { width: 10px; height: 10px; border-radius: 50%; }
   .sp .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
   .sp .bar i { display: block; height: 100%; }
@@ -97,7 +94,7 @@
 <div id="map">
   <svg id="graph"><defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-      <path d="M0,0 L10,5 L0,10 z" fill="#ffd866"></path></marker>
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"></path></marker>
   </defs><g id="view"><g id="sims"></g><g id="stems"></g><g id="trail"></g><g id="utts"></g><g id="topics"></g></g></svg>
   <div id="empty">話し始めると、ここに話題の地図が育っていきます</div>
   <div id="head" class="card">
@@ -108,10 +105,10 @@
   <div id="flow" class="card">
     <h2>話題の移り変わり <span class="muted" style="letter-spacing:0;font-weight:400">（左から右へ時間が進みます）</span>
       <span id="legend">
-        <span><i style="width:16px;height:16px;border-radius:50%;border:5px solid #8b93a3"></i>話題（色＝誰が話したか）</span>
-        <span><i style="width:8px;height:8px;border-radius:50%;background:#8b93a3"></i>発言</span>
-        <span><i style="width:20px;height:3px;background:#ffd866"></i>議論がたどった道すじ</span>
-        <span><i style="width:20px;border-top:2px dashed #5b6475"></i>内容が近い話題</span>
+        <span><i style="width:16px;height:16px;border-radius:50%;border:5px solid var(--muted)"></i>話題（色＝誰が話したか）</span>
+        <span><i style="width:8px;height:8px;border-radius:50%;background:var(--muted)"></i>発言</span>
+        <span><i style="width:20px;height:3px;background:var(--accent)"></i>議論がたどった道すじ</span>
+        <span><i style="width:20px;border-top:2px dashed var(--link)"></i>内容が近い話題</span>
       </span></h2>
     <svg id="lanes"></svg>
   </div>
@@ -139,7 +136,7 @@
 </aside>
 <script src="/static/d3.min.js"></script>
 <script>
-const COLORS = ["#6cb6ff", "#f69d50", "#8ddb8c", "#dcbdfb", "#f47067", "#39c5cf", "#e0c35a", "#f692ce"];
+const COLORS = [1, 2, 3, 4, 5, 6, 7, 8].map(i => `var(--s${i})`);   // 色の実体は theme.css
 const TRAIL = 7;   // 地図に描く「道すじ」の長さ（直近の話題の移動回数）
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -203,9 +200,9 @@ function syncGraph() {
   sim.alpha(0.6).restart();
 
   d3.select("#stems").selectAll("line").data(stems, d => d.source.key).join("line")
-    .attr("stroke", "#4a5263").attr("stroke-width", 1);
+    .attr("stroke", "var(--link)").attr("stroke-width", 1);
   d3.select("#sims").selectAll("line").data(sims, d => d.source.key + d.target.key).join("line")
-    .attr("stroke", "#5b6475").attr("stroke-dasharray", "3 6").attr("stroke-width", 1.5);
+    .attr("stroke", "var(--link)").attr("stroke-dasharray", "3 6").attr("stroke-width", 1.5);
 
   // 議論の道すじ：話題から話題への移動を、新しいものほど濃く太く描く。最後の1本に矢印。
   const visits = [];
@@ -213,7 +210,7 @@ function syncGraph() {
   const steps = visits.slice(1).map((to, i) => ({from: N("t" + visits[i]), to: N("t" + to), i}));
   const shown = steps.slice(-TRAIL);
   d3.select("#trail").selectAll("path").data(shown, d => d.i).join("path")
-    .attr("fill", "none").attr("stroke", "#ffd866").attr("stroke-linecap", "round")
+    .attr("fill", "none").attr("stroke", "var(--accent)").attr("stroke-linecap", "round")
     .attr("stroke-opacity", (d, j) => 0.18 + 0.82 * Math.pow((j + 1) / shown.length, 2))
     .attr("stroke-width", (d, j) => 1.5 + 4.5 * Math.pow((j + 1) / shown.length, 2))
     .attr("marker-end", (d, j) => j === shown.length - 1 ? "url(#arrow)" : null);
@@ -236,7 +233,7 @@ function syncGraph() {
           .on("drag", (ev, d) => { d.fx = ev.x; d.fy = ev.y; })
           .on("end", (ev, d) => { sim.alphaTarget(0); d.fx = d.fy = null; }));
       g.append("circle").attr("class", "ring");
-      g.append("circle").attr("class", "hit").attr("fill", "#14161b");
+      g.append("circle").attr("class", "hit").attr("fill", "var(--bg)");
       g.append("g").attr("class", "pie");
       g.append("text").attr("class", "tlabel");
       g.append("text").attr("class", "kw");
@@ -250,7 +247,7 @@ function syncGraph() {
       g.select(".hit").attr("r", r);
       g.select(".pie").selectAll("path").data(pie(Object.entries(d.data.shares))).join("path")
         .attr("d", d3.arc().innerRadius(r * 0.45).outerRadius(r))
-        .attr("fill", a => color(a.data[0])).attr("stroke", "#14161b").attr("stroke-width", 1.5);
+        .attr("fill", a => color(a.data[0])).attr("stroke", "var(--bg)").attr("stroke-width", 1.5);
       g.select(".tlabel").attr("y", r + 40).classed("draft", !d.data.labeled)
         .text(d.data.label + (d.data.labeled ? "" : "…"));
       // その話題で出てきたワード：多く出た語ほど大きく、1行12文字を目安に折り返す
@@ -303,7 +300,7 @@ function renderLanes() {
   el.selectAll("g.row").data(topics, d => d.id).join(e => {
     const g = e.append("g").attr("class", "row").on("click", (ev, d) => select(d.id));
     g.append("rect").attr("x", 0).attr("height", ROW).attr("rx", 4);
-    g.append("line").attr("stroke", "#2c313b");
+    g.append("line").attr("stroke", "var(--line)");
     g.append("text").attr("x", 8).attr("dominant-baseline", "central");
     return g;
   }).classed("on", d => d.id === state.current_topic)
@@ -311,17 +308,17 @@ function renderLanes() {
     .each(function (d) {
       const g = d3.select(this);
       g.select("rect").attr("y", d.id * ROW + 2).attr("width", W)
-        .attr("fill", d.id === state.current_topic ? "#ffd86618" : "transparent");
+        .attr("fill", d.id === state.current_topic ? "var(--accent-soft)" : "transparent");
       g.select("line").attr("x1", LEFT).attr("x2", W - 8).attr("y1", y(d.id)).attr("y2", y(d.id));
       g.select("text").attr("y", y(d.id)).text(short(d.label));
     });
   el.selectAll("path.route").data(n > 1 ? [state.utts] : []).join("path").attr("class", "route")
-    .attr("fill", "none").attr("stroke", "#ffd866").attr("stroke-width", 1.5).attr("stroke-opacity", .55)
+    .attr("fill", "none").attr("stroke", "var(--accent)").attr("stroke-width", 1.5).attr("stroke-opacity", .55)
     .attr("d", d3.line().x(u => x(u.id)).y(u => y(u.topic)).curve(d3.curveMonotoneX));
   el.selectAll("circle.tick").data(state.utts, d => d.id).join(e => e.append("circle").attr("class", "tick")
       .on("mousemove", (ev, d) => tip(ev, d)).on("mouseleave", hideTip))
     .attr("r", d => d.id === n - 1 ? 6 : 4).attr("cx", d => x(d.id)).attr("cy", d => y(d.topic))
-    .attr("fill", d => color(d.speaker)).attr("stroke", "#14161b").attr("stroke-width", 1);
+    .attr("fill", d => color(d.speaker)).attr("stroke", "var(--bg)").attr("stroke-width", 1);
 }
 
 // ---------- 文字の部分 ----------
@@ -432,13 +429,18 @@ function mapImage() {   // いまの地図を、拡大や移動の状態によ�
   clone.setAttribute("viewBox", `${box.x - m} ${box.y - m} ${w} ${h}`);
   clone.setAttribute("width", w); clone.setAttribute("height", h);
   clone.querySelector("#view").removeAttribute("transform");
+  // 画像は単体のファイルになるので、色の変数をいまの値で埋め込む
+  const cs = getComputedStyle(document.documentElement);
+  const vars = ["bg", "text", "text2", "muted", "accent", "link", "line", ...[1, 2, 3, 4, 5, 6, 7, 8].map(i => "s" + i)]
+    .map(n => `--${n}:${cs.getPropertyValue("--" + n).trim()}`).join(";");
   clone.insertAdjacentHTML("afterbegin", `<style>
+    :root { ${vars} }
     text { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; }
-    .tlabel { fill: #e3e6ec; font-size: 15px; font-weight: 700; text-anchor: middle; paint-order: stroke; stroke: #14161b; stroke-width: 5px; }
-    .tlabel.draft { fill: #8b93a3; font-weight: 400; font-size: 13px; }
-    .kw { text-anchor: middle; fill: #c3c9d6; paint-order: stroke; stroke: #14161b; stroke-width: 4px; }
-    .ring { fill: none; stroke: #ffd866; stroke-width: 3; opacity: 0; } .topic.cur .ring { opacity: 1; } .dim { opacity: .18; }
-  </style><rect x="${box.x - m}" y="${box.y - m}" width="${w}" height="${h}" fill="#14161b"/>`);
+    .tlabel { fill: var(--text); font-size: 15px; font-weight: 700; text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 5px; }
+    .tlabel.draft { fill: var(--muted); font-weight: 400; font-size: 13px; }
+    .kw { text-anchor: middle; fill: var(--text2); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
+    .ring { fill: none; stroke: var(--accent); stroke-width: 3; opacity: 0; } .topic.cur .ring { opacity: 1; } .dim { opacity: .18; }
+  </style><rect x="${box.x - m}" y="${box.y - m}" width="${w}" height="${h}" fill="var(--bg)"/>`);
   const img = new Image(), url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], {type: "image/svg+xml"}));
   img.onload = () => {
     const c = document.createElement("canvas"), k = 2;

@@ -1,0 +1,22 @@
+/* 会話マップ共通の色。落ち着いた暖色の紙の色を基調に、強調はテラコッタ1色だけ。 */
+:root {
+  color-scheme: light dark;
+  --bg: #faf9f5; --panel: #f0eee6; --card: #ffffffe6; --line: #e3dfd3; --link: #cfcabb;
+  --text: #1f1e1d; --text2: #4a4843; --muted: #87847a;
+  --accent: #d97757; --accent-soft: #d9775724;
+  --tip: #ffffff; --hover: #0000000a; --hover2: #00000012;
+  /* 話者の色 */
+  --s1: #4a7ba6; --s2: #b8922a; --s3: #5e8c61; --s4: #8b6bb0; --s5: #b5546b; --s6: #3d8c8c; --s7: #7a6f5b; --s8: #c06a9b;
+  --serif: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", ui-serif, Georgia, serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #262624; --panel: #30302e; --card: #30302eee; --line: #3f3e3a; --link: #5a5852;
+    --text: #f0eee6; --text2: #d1cec4; --muted: #a09d93;
+    --accent: #e08a6d; --accent-soft: #e08a6d2e;
+    --tip: #1f1e1d; --hover: #ffffff0d; --hover2: #ffffff14;
+    --s1: #7fb0d9; --s2: #e0b95a; --s3: #8fc293; --s4: #b79bdb; --s5: #e08aa0; --s6: #6fc2c2; --s7: #b8ad98; --s8: #e59ac6;
+  }
+}
+/* 読ませる文（いまの論点・話題名）は明朝、操作まわりはゴシック */
+#now, #dir, #nowTopic, .title, .name, h1 { font-family: var(--serif); letter-spacing: .01em; }

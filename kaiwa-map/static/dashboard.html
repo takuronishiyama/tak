@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>会話マップ：ダッシュボード</title>
+<link rel="stylesheet" href="/static/theme.css">
 <style>
-  :root { --bg: #14161b; --panel: #1b1e25; --line: #2c313b; --text: #e3e6ec; --muted: #8b93a3; --accent: #ffd866; }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { background: var(--bg); color: var(--text); display: flex; flex-direction: column;
@@ -13,7 +13,7 @@
   h2 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--muted); }
   .muted { color: var(--muted); }
   .chips { display: flex; flex-wrap: wrap; gap: 5px; }
-  .chips span { font-size: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; color: #c3c9d6; white-space: nowrap; }
+  .chips span { font-size: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; color: var(--text2); white-space: nowrap; }
   .share { display: flex; height: 5px; border-radius: 3px; overflow: hidden; background: var(--line); }
 
   /* 上：いま */
@@ -35,14 +35,14 @@
   .rail::before { content: ""; position: absolute; left: 8px; top: 0; bottom: 0; width: 2px; background: var(--line); }
   .rail::after { content: ""; position: absolute; left: 4px; top: 15px; width: 10px; height: 10px; border-radius: 50%;
     background: var(--muted); border: 2px solid var(--bg); }
-  .seg.cur .rail::after { background: var(--accent); box-shadow: 0 0 0 4px #ffd86633; }
+  .seg.cur .rail::after { background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
   .box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 12px 6px; }
   .seg.cur .box { border-color: var(--accent); }
   .seg.small .box { padding: 6px 14px; }
   .title { display: flex; gap: 8px; align-items: baseline; font-size: 16px; font-weight: 700; }
   .title.draft { font-weight: 500; }
   .title .meta { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
-  .badge { font-size: 10px; font-weight: 700; background: var(--accent); color: #14161b; border-radius: 9px; padding: 0 8px; white-space: nowrap; }
+  .badge { font-size: 10px; font-weight: 700; background: var(--accent); color: var(--bg); border-radius: 9px; padding: 0 8px; white-space: nowrap; }
   .box .share { margin: 7px 0; }
   .summary { font-size: 13px; margin: 4px 0; }
   .q { padding: 1px 0 1px 9px; border-left: 3px solid; margin: 6px 0 0; font-size: 13px; }
@@ -75,7 +75,7 @@
   </div>
 </div>
 <script>
-const COLORS = ["#6cb6ff", "#f69d50", "#8ddb8c", "#dcbdfb", "#f47067", "#39c5cf", "#e0c35a", "#f692ce"];
+const COLORS = [1, 2, 3, 4, 5, 6, 7, 8].map(i => `var(--s${i})`);   // 色の実体は theme.css
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const pad = n => String(n).padStart(2, "0");
