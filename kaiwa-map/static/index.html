@@ -50,7 +50,7 @@
   section { padding: 12px 16px; border-bottom: 1px solid var(--line); }
   #status { font-size: 11px; color: var(--muted); display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; }
   #status b { color: var(--text); font-weight: 500; }
-  #save { display: flex; gap: 6px; align-items: center; font-size: 11px; padding: 8px 16px; }
+  #save, .saverow { display: flex; gap: 6px; align-items: center; font-size: 11px; padding: 8px 16px; }
   ul { margin: 0 0 8px; padding-left: 18px; font-size: 13px; }
   ul:last-child { margin-bottom: 0; }
   .sp { display: grid; grid-template-columns: 12px auto 1fr 28px; gap: 8px; align-items: center;
@@ -118,8 +118,9 @@
 <aside>
   <section id="status"></section>
   <section id="save"><span class="muted">保存</span>
-    <button data-save="md">議事メモ</button><button data-save="png">地図の画像</button><button data-save="json">データ</button>
-    <button id="openTopics" style="margin-left:auto">話題一覧を別ウインドウで開く</button></section>
+    <button data-save="md">議事メモ</button><button data-save="png">地図の画像</button><button data-save="json">データ</button></section>
+  <section id="wins" class="saverow"><span class="muted">別ウインドウ</span>
+    <button id="openDash">ダッシュボード</button><button id="openTopics">話題一覧</button></section>
   <section id="outcome"></section>
   <section><h2>話者 <span class="muted" style="letter-spacing:0;font-weight:400">（クリックで「いま話している人」を切替）</span></h2>
     <div id="speakers"></div>
@@ -439,6 +440,7 @@ function mapImage() {   // いまの地図を、拡大や移動の状態によ�
   img.src = url;
 }
 
+$("#openDash").onclick = () => window.open("/static/dashboard.html", "kaiwa-dash", "width=1280,height=860");
 $("#openTopics").onclick = () => window.open("/static/topics.html", "kaiwa-topics", "width=1200,height=820");
 document.querySelectorAll("[data-save]").forEach(b => b.onclick = () => {
   if (!state || !state.utts.length) return alert("まだ発言がありません");
