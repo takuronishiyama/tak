@@ -113,8 +113,11 @@
   .dg .when { font-size: 11px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
   .dg .live { color: var(--accent); font-weight: 700; }
   .dg .name { font-weight: 700; font-size: 14px; line-height: 1.4; margin: 1px 0 3px; }
-  .dg .sum { font-size: 13px; line-height: 1.6; }
-  .dg .kw { font-size: 12px; color: var(--text2); margin-bottom: 3px; }
+  .dg .gist { font-size: 14px; font-weight: 600; line-height: 1.6; margin: 3px 0; padding-left: 9px; border-left: 3px solid var(--accent); }
+  .dg .gist span { font-size: 11px; font-weight: 400; color: var(--muted); margin-right: 6px; }
+  .panel.focus .dg .gist { font-size: 16px; }
+  .dg .tp { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+  .dg .kw { font-size: 12px; color: var(--muted); margin-top: 2px; }
   .dg .q { font-size: 12.5px; line-height: 1.55; padding-left: 8px; border-left: 2px solid; margin: 4px 0 0; }
   .dg .q span { font-size: 11px; color: var(--muted); margin-right: 5px; }
   .dg .share { display: flex; height: 3px; margin-top: 7px; border-radius: 2px; overflow: hidden; }
@@ -206,7 +209,7 @@
     <div class="ph"><h2>リアルタイム要約</h2><button class="fbtn"></button></div>
     <div class="pb">
       <div id="ovwrap"><h2><b id="ovtitle"></b><span id="ovtime"></span></h2><ul id="ov"></ul></div>
-      <div id="dgsub"><h2>直近の動き <span class="muted">（新しい順）</span></h2></div>
+      <div id="dgsub"><h2>発言のまとまりごとの主旨 <span class="muted">（新しい順）</span></h2></div>
       <div id="dgnote"></div>
       <div id="dglist"></div>
     </div>
@@ -506,6 +509,28 @@ function chunks(utts) {
   }
   return out;
 }
+// ひとかたまりの「主旨」：文に区切り、そのかたまりでよく出た語を多く含み、言い切っている文を選ぶ
+const FILLER = /^((えー+と?|あのー?|えっと|まあ|なんか|はい|うん|そうですね|それで|じゃあ|では|で|ちなみに|あと)[、，\s]+)+/;   // 読点や空白で区切られた前置きだけを外す
+const ASSERT = /(ましょう|べき(です|だ)?|と思います|と思う|ことにし|に決め|が必要|が大事|が重要|したい(です|と思います)?|でどう(でしょう|ですか)|方がいい(です)?|ということ(です)?)[。！!]?$/;
+function gist(c, wc) {
+  const sents = [];
+  for (const u of c.utts)
+    for (const raw of u.text.split(/(?<=[。！？!?])/)) {
+      const text = raw.trim().replace(FILLER, "");
+      if (text.length < 10) continue;
+      let sc = 0;
+      for (const w in wc) if (text.includes(w)) sc += wc[w];
+      sc = (sc + 0.5) / (1 + Math.abs(text.length - 38) / 50);        // 短すぎ・長すぎは下げる
+      if (ASSERT.test(text)) sc *= 1.5;                                // 提案・結論の言い回しは上げる
+      else if (/(か|かな|でしょうか)[。？?]?$|[？?]$/.test(text)) sc *= 0.6;   // 質問は下げる
+      sents.push({u, text, sc});
+    }
+  if (!sents.length) return [];
+  sents.sort((a, b) => b.sc - a.sc);
+  const out = [sents[0]], second = sents.find(x => x.u.id !== sents[0].u.id && x.sc >= sents[0].sc * 0.75);
+  if (second && c.utts.length >= 5) out.push(second);   // 長いかたまりは、別の発言からもう1文
+  return out.sort((a, b) => a.u.id - b.u.id).map(x => ({speaker: x.u.speaker, text: x.text.length > 72 ? x.text.slice(0, 72) + "…" : x.text}));
+}
 function digestCards() {
   // Claude が書いた要約がある区間はそれを使い、ない区間はこの画面で要点を抜き出す
   const cards = []; let i = 0;
@@ -522,6 +547,7 @@ function digestCards() {
     c.words = Object.entries(wc).sort((a, b) => b[1] - a[1]).slice(0, 5).map(e => e[0]);
     const score = u => u.words.filter(w => c.words.includes(w)).length * 100 + Math.min(u.text.length, 80);
     c.quotes = [...c.utts].sort((a, b) => score(b) - score(a)).slice(0, 2).sort((a, b) => a.id - b.id);
+    c.gist = c.summary ? [] : gist(c, wc);
     c.shares = {};
     for (const u of c.utts) c.shares[u.speaker] = (c.shares[u.speaker] || 0) + 1;
   }
@@ -564,15 +590,16 @@ function renderDigest() {
   const hm = t => clock(t).slice(0, 5), cut = (s, n) => s.length > n ? s.slice(0, n) + "…" : s;
   const cards = digestCards(), last = cards.length - 1;
   $("#dgnote").textContent = cards.some(c => c.summary) || !cards.length ? "" :
-    "いまは文章の要約ではなく、発言から抜き出したワードと代表的な発言を表示しています。";
+    "発言のまとまりごとに、主旨にあたる文を発言の中から選んで表示しています（文章を書き直してはいません）。";
   $("#dglist").innerHTML = cards.map((c, i) => {
     const a = c.utts[0], b = c.utts[c.utts.length - 1], t = state.topics[c.topic];
-    const body = c.summary ? `<div class="sum">${esc(c.summary)}</div>` :
-      (c.words.length ? `<div class="kw">${c.words.map(esc).join("・")}</div>` : "") +
-      c.quotes.map(u => `<div class="q" style="border-color:${color(u.speaker)}"><span>${esc(u.speaker)}</span>${esc(cut(u.text, 80))}</div>`).join("");
+    const body = c.summary ? `<div class="gist">${esc(c.summary)}</div>` :
+      (c.gist.length ? c.gist : c.quotes.slice(0, 1).map(u => ({speaker: u.speaker, text: cut(u.text, 72)}))).map(g =>
+        `<div class="gist" style="border-color:${color(g.speaker)}"><span>${esc(g.speaker)}</span>${esc(g.text)}</div>`).join("") +
+      (c.words.length ? `<div class="kw">${c.words.map(esc).join("・")}</div>` : "");
     return `<div class="dg ${i === last ? "cur" : ""}" data-topic="${c.topic}">` +
-      `<div class="when">${i === last ? '<span class="live">いま</span>' : ""}<span>${hm(a.t)}${hm(b.t) !== hm(a.t) ? "–" + hm(b.t) : ""}</span><span>${c.utts.length}発言</span></div>` +
-      `<div class="name">${esc(t.label)}</div>${body}` +
+      `<div class="when">${i === last ? '<span class="live">いま</span>' : ""}<span>${hm(a.t)}${hm(b.t) !== hm(a.t) ? "–" + hm(b.t) : ""}</span><span>${c.utts.length}発言</span><span class="tp">${esc(topicName(t))}</span></div>` +
+      body +
       `<div class="share">${Object.entries(c.shares).map(([who, n]) => `<i style="width:${100 * n / c.utts.length}%;background:${color(who)}" title="${esc(who)}"></i>`).join("")}</div></div>`;
   }).reverse().join("") || '<div class="muted" style="padding-top:10px;font-size:13px">話し始めると、ここに直近の内容が積み上がっていきます</div>';
 }
@@ -815,6 +842,11 @@ function summaryDocx() {
   }
   const ds = (state.digests || []).filter(d => u[d.from] && u[d.to]);
   if (ds.length) { H1("流れの要約（時系列）"); ds.forEach(d => li(`[${hm(u[d.from].t)}〜${hm(u[d.to].t)}] ${d.text}`)); }
+  else {
+    H1("流れ（発言のまとまりごとの主旨）");
+    note("発言のまとまりごとに、主旨にあたる文を発言の中から選んだものです。");
+    digestCards().forEach(c => c.gist.forEach(g => li(`[${hm(c.utts[0].t)}] ${g.speaker}：${g.text}`)));
+  }
   const st = state.speakers.filter(p => p.stance);
   if (st.length) { H1("各話者のスタンス"); st.forEach(p => li(`${p.name}：${p.stance}`)); }
   note(`会話マップで作成。全文は「文字起こし」のテキストを参照してください。`);
