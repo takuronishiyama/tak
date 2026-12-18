@@ -246,7 +246,12 @@ def main():
             continue
         # 用語と直前の発言を手がかりとして渡す。文字起こしの時間は変わらない。
         before = prev.get(i, "")
+        emit(levels=[{"who": who, "level": round(seg.peak, 5), "thr": round(seg.threshold(), 5), "active": False}], busy=True)
+        began = time.time()
         text = transcribe(normalize(audio), glossary.prompt() + before[-60:]).strip()
+        took, length = time.time() - began, len(audio) / RATE
+        if took > max(8.0, 1.5 * length):  # ふだんは音声の長さよりずっと短い時間で終わる
+            log(f"文字起こしに {took:.0f} 秒かかりました（音声 {length:.0f} 秒分）。Mac が重くなっているようです。")
         echoed = text.startswith("用語") or (len(text) >= 8 and text == before)  # 手がかりをそのまま返した場合
         if text and not echoed and not any(h in text for h in HALLUCINATIONS):
             prev[i] = text

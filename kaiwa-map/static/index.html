@@ -154,7 +154,7 @@
   #meterbar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--muted); transition: width .25s; }
   #meterbar.on { background: var(--accent); }
   #meterthr { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); left: 50%; }
-  #meterlab { min-width: 5.5em; text-align: right; }
+  #meterlab { min-width: 8em; text-align: right; white-space: nowrap; }
   #sel { font-size: 13px; padding: 6px 14px; border-bottom: 1px solid var(--line); flex: none; }
   #sel:empty { display: none; }
   #log { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 14px 10px; }
@@ -754,7 +754,7 @@ function connect() {
   ws.onopen = () => send({type: "levels"});   // 音の大きさの知らせを受け取る
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.type === "level") return renderLevel(m.levels);
+    if (m.type === "level") return renderLevel(m.levels, m.busy);
     state = m; render();
   };
   ws.onclose = () => setTimeout(connect, 1500);
@@ -960,13 +960,20 @@ $("#gl").oninput = () => { $("#gl").dataset.dirty = "1"; $("#glnote").textConten
 // マイク感度と、いま入っている音の大きさ
 const SENS_NAME = ["自動", "低い", "やや低い", "標準", "高い", "最高"];
 const meterPos = v => Math.max(0, Math.min(100, (Math.log10(Math.max(v, 1e-4)) + 4) / 3.5 * 100));   // 0.0001〜0.3 を対数で 0〜100%
-function renderLevel(levels) {
+let levelAt = 0, zeroRun = 0;
+setInterval(() => {   // 音の知らせが止まったら、そのことを見えるようにする
+  if (!$("#microw").hidden && levelAt && Date.now() - levelAt > 6000) $("#meterlab").textContent = "音の知らせなし";
+}, 2000);
+function renderLevel(levels, busy) {
   if (!levels || !levels.length) return;
+  levelAt = Date.now();
+  if (busy) { $("#meterlab").textContent = "文字起こし中"; return; }
   const l = levels.reduce((a, b) => b.level / b.thr > a.level / a.thr ? b : a), on = l.active || l.level > l.thr;
   $("#meterbar").style.width = meterPos(l.level) + "%";
   $("#meterbar").classList.toggle("on", on);
   $("#meterthr").style.left = meterPos(l.thr) + "%";
-  $("#meterlab").textContent = on ? "声を検出中" : "静か";
+  zeroRun = l.level < 0.00002 ? zeroRun + 1 : 0;   // まったくの無音が続く = マイクから音が届いていない
+  $("#meterlab").textContent = on ? "声を検出中" : zeroRun >= 6 ? "音が届いていません" : "静か";
 }
 $("#sens").oninput = () => $("#sensval").textContent = SENS_NAME[$("#sens").value];
 $("#sens").onchange = () => send({type: "mic", sensitivity: +$("#sens").value});

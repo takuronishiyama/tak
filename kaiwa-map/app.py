@@ -269,24 +269,39 @@ INSIGHT_SCHEMA = {
 DIGEST_UTTS, DIGEST_SECONDS, DIGEST_MAX = 6, 90, 40  # 要約ひとかたまりの目安（発言数・秒）と、一度に渡す上限
 
 
-def digest_range(board: Board) -> tuple[int, int]:
+def digest_range(board: Board, limit: int = DIGEST_MAX) -> tuple[int, int]:
     """まだ要約が確定していない発言の範囲。たまりすぎているとき（復元直後など）は新しい分だけにする。"""
     start = board.digests[-1]["to"] + 1 if board.digests else 0
     end = len(board.utts) - 1
-    return max(start, end - DIGEST_MAX + 1), end
+    return max(start, end - limit + 1), end
 
 
-def insight_payload(board: Board) -> str:
-    line = lambda u: f'{u["speaker"]}: {u["text"]}'
+LIGHT_DIGEST = 20  # Mac の中のモデルに一度に要約させる発言数の上限
+
+
+def insight_payload(board: Board, light: bool = False) -> str:
+    """AI に渡す材料。light は Mac の中のモデル向けで、直近に動いた話題だけに絞って短くする
+    （長いと読み切れず、時間もかかって文字起こしの邪魔になるため）。"""
+    clip = (lambda x: x if len(x) <= 100 else x[:100] + "…") if light else (lambda x: x)
+    line = lambda u: f'{u["speaker"]}: {clip(u["text"])}'
+    per = 5 if light else 10
+    chosen = board.topics
+    if light:
+        ids = list(dict.fromkeys(u["topic"] for u in reversed(board.utts[-40:])))[:6]
+        chosen = [board.topics[i] for i in sorted(ids)]
     topics = [{"id": t["id"], "現在の名前": t["label"], "発言数": len(t["utts"]),
-               "直近の発言（最大10件）": [line(board.utts[i]) for i in t["utts"][-10:]]}
-              for t in board.topics]
-    recent = [f'[話題{u["topic"]}] {line(u)}' for u in board.utts[-15:]]
-    a, b = digest_range(board)
-    return json.dumps({"これまでの要約": board.overall, "これまでのタスク": board.tasks, "話題": topics, "直近の流れ": recent, "要約する発言": [line(u) for u in board.utts[a : b + 1]]},
-                      ensure_ascii=False, indent=1)
+               f"直近の発言（最大{per}件）": [line(board.utts[i]) for i in t["utts"][-per:]]}
+              for t in chosen]
+    recent = [f'[話題{u["topic"]}] {line(u)}' for u in board.utts[-(10 if light else 15):]]
+    a, b = digest_range(board, LIGHT_DIGEST if light else DIGEST_MAX)
+    return json.dumps({"これまでの要約": board.overall[-6:] if light else board.overall,
+                       "これまでのタスク": board.tasks[-10:] if light else board.tasks,
+                       "話題": topics, "直近の流れ": recent, "要約する発言": [line(u) for u in board.utts[a : b + 1]]},
+                      ensure_ascii=False, indent=None if light else 1)
 
 
+LOCAL_MIN_INTERVAL = float(os.environ.get("KAIWA_LLM_INTERVAL", "30"))  # Mac の中のモデルに頼む間隔の下限（秒）
+LOCAL_RETRY = 60.0  # 失敗したときに次を試すまでの秒数
 LOCAL_HINT = """
 
 出力は次の形の JSON だけにしてください。説明や前置きは書かないでください。
@@ -336,6 +351,7 @@ def apply_insight(board: Board, data: dict, a: int, b: int, first: dict | None) 
 async def insight_loop(board: Board, dirty: asyncio.Event, publish, args):
     """意味づけ（話題名・要約・タスクなど）を AI に頼む。--llm なら Mac の中のモデル、そうでなければ Claude。"""
     board.status["ai"] = False
+    light = False  # Mac の中のモデルのときは、材料を短くし、間隔も空ける
     if args.llm is not None:
         import llm
 
@@ -349,8 +365,11 @@ async def insight_loop(board: Board, dirty: asyncio.Event, publish, args):
         label = f"ローカルLLM（{model}）"
         print(f"[llm] {name} の {model} を使います（会話の内容は Mac の外に出ません）。")
 
+        light = True
+
         async def ask(payload: str):
-            return await asyncio.to_thread(llm.chat, base, model, INSIGHT_SYSTEM + LOCAL_HINT, payload, INSIGHT_SCHEMA)
+            return await asyncio.to_thread(llm.chat, base, model, INSIGHT_SYSTEM + LOCAL_HINT, payload, INSIGHT_SCHEMA,
+                                           native=name == "Ollama")
     elif args.local:
         board.status["claude"] = "オフ（ローカルのみ）"
         return
@@ -387,10 +406,11 @@ async def insight_loop(board: Board, dirty: asyncio.Event, publish, args):
         dirty.clear()
         if not board.utts:
             continue
-        a, b = digest_range(board)
+        a, b = digest_range(board, LIGHT_DIGEST if light else DIGEST_MAX)
         first = board.utts[a] if a <= b else None  # すべて要約済みなら None
+        started, wait = time.time(), INSIGHT_INTERVAL
         try:
-            data = await ask(insight_payload(board))
+            data = await ask(insight_payload(board, light))
             if data is not None:
                 apply_insight(board, data, a, b, first)
                 board.status["claude"] = label
@@ -404,7 +424,13 @@ async def insight_loop(board: Board, dirty: asyncio.Event, publish, args):
             board.status["claude"] = "一時的に失敗（再試行します）"
             print(f"[ai] {type(e).__name__}: {e}")
             dirty.set()
-        await asyncio.sleep(INSIGHT_INTERVAL)
+            wait = LOCAL_RETRY if light else INSIGHT_INTERVAL
+            await publish()
+        if light:  # 文字起こしと同じ Mac で動くので、要約にかかった時間の2倍は休ませる（文字起こしを優先）
+            took = time.time() - started
+            wait = max(wait, LOCAL_MIN_INTERVAL, min(2 * took, 180))
+            print(f"[llm] 要約に {took:.0f} 秒かかりました。次の要約まで {wait:.0f} 秒あけます。")
+        await asyncio.sleep(wait)
 
 
 # ---------- サーバー ----------
@@ -532,7 +558,7 @@ def build_app(args) -> FastAPI:
                 elif m.get("text"):
                     await ingest(m.get("who", ""), m["text"])
                 elif "levels" in m and level_clients:  # 音の大きさは、頼まれた画面にだけ軽い知らせとして送る
-                    msg = json.dumps({"type": "level", "levels": m["levels"]}, ensure_ascii=False)
+                    msg = json.dumps({"type": "level", "levels": m["levels"], "busy": bool(m.get("busy"))}, ensure_ascii=False)
                     for ws in list(level_clients):
                         try:
                             await ws.send_text(msg)

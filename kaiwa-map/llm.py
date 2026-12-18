@@ -54,10 +54,26 @@ def extract_json(text: str) -> dict:
     return data
 
 
-def chat(base: str, model: str, system: str, user: str, schema: dict, timeout: float = 180.0) -> dict:
+NUM_CTX = 8192      # 一度に読める長さ。Ollama の既定は短く、会議の材料が途中で切れてしまうので広げる
+NUM_PREDICT = 1500  # 返事の長さの上限
+
+
+def chat(base: str, model: str, system: str, user: str, schema: dict, timeout: float = 300.0, native: bool = False) -> dict:
     """モデルに尋ねて、JSON の返事を受け取る。出力の形の指定は、通る方式を順に試す。"""
-    body = {"model": model, "temperature": 0.2, "stream": False,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    if native and not _format_start.get((base, "native-off")):  # Ollama は専用の窓口を使う（読める長さを指定できる）
+        try:
+            data = _request(base.rsplit("/v1", 1)[0] + "/api/chat",
+                            {"model": model, "messages": messages, "stream": False, "format": schema, "keep_alive": "30m",
+                             "options": {"temperature": 0.2, "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT}}, timeout)
+            return extract_json(data["message"].get("content") or "")
+        except urllib.error.HTTPError as e:
+            if e.code not in (400, 404, 405, 501):
+                raise
+            _format_start[(base, "native-off")] = 1  # 専用の窓口が使えない版 → 以後は共通の窓口で
+        except (ValueError, KeyError) as e:
+            raise RuntimeError(f"モデルから使える返事が得られませんでした: {e}")
+    body = {"model": model, "temperature": 0.2, "stream": False, "max_tokens": NUM_PREDICT, "messages": messages}
     formats = [{"type": "json_schema", "json_schema": {"name": "insight", "strict": True, "schema": schema}},
                {"type": "json_object"}, None]
     start, last = _format_start.get((base, model), 0), None
@@ -103,7 +119,7 @@ def check(args) -> None:
     t0 = time.time()
     try:
         out = chat(base, model, "会議の発言を読み、summary に1文の要約、tasks にやることを日本語で入れた JSON だけを返してください。"
-                   '形: {"summary": "…", "tasks": ["…"]}', sample, schema)
+                   '形: {"summary": "…", "tasks": ["…"]}', sample, schema, native=name == "Ollama")
     except Exception as e:
         print(f"失敗しました: {type(e).__name__}: {e}")
         return
