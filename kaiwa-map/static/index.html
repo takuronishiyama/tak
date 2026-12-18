@@ -50,6 +50,7 @@
   section { padding: 12px 16px; border-bottom: 1px solid var(--line); }
   #status { font-size: 11px; color: var(--muted); display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; }
   #status b { color: var(--text); font-weight: 500; }
+  #save { display: flex; gap: 6px; align-items: center; font-size: 11px; padding: 8px 16px; }
   ul { margin: 0 0 8px; padding-left: 18px; font-size: 13px; }
   ul:last-child { margin-bottom: 0; }
   .sp { display: grid; grid-template-columns: 12px auto 1fr 28px; gap: 8px; align-items: center;
@@ -116,6 +117,9 @@
 </div>
 <aside>
   <section id="status"></section>
+  <section id="save"><span class="muted">保存</span>
+    <button data-save="md">議事メモ</button><button data-save="png">地図の画像</button><button data-save="json">データ</button>
+    <button id="openTopics" style="margin-left:auto">話題一覧を別ウインドウで開く</button></section>
   <section id="outcome"></section>
   <section><h2>話者 <span class="muted" style="letter-spacing:0;font-weight:400">（クリックで「いま話している人」を切替）</span></h2>
     <div id="speakers"></div>
@@ -377,6 +381,72 @@ $("#addsp").onclick = () => {
   const name = prompt("話者の名前", "話者" + (state.speakers.length + 1));
   if (name) send({type: "speaker", name});
 };
+// ---------- 保存（会話を止めずに、その時点までの内容をこのMacにダウンロードする） ----------
+const pad = n => String(n).padStart(2, "0");
+const clock = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+function download(blob, ext) {
+  const d = new Date(), a = document.createElement("a");
+  a.download = `kaiwa-map-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.${ext}`;
+  a.href = URL.createObjectURL(blob);
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function memo() {
+  const u = state.utts, day = new Date(u[0].t * 1000), L = [];
+  const list = (title, items) => items.length && L.push("", `## ${title}`, "", ...items.map(i => `- ${i}`));
+  L.push("# 会話マップ 記録", "",
+    `- 日時: ${day.getFullYear()}/${day.getMonth() + 1}/${day.getDate()} ${clock(u[0].t)}〜${clock(u[u.length - 1].t)}`,
+    `- 発言数: ${u.length} / 話題数: ${state.topics.length}`);
+  if (state.now) L.push("", "## いま話していること", "", state.now);
+  if (state.direction) L.push("", "## 議論の向き", "", state.direction + (state.phase ? `（${state.phase}）` : ""));
+  list("決まったこと", state.decided);
+  list("まだ決まっていないこと", state.open);
+  list("話者", state.speakers.filter(p => p.count).map(p => `${p.name}: ${p.count}発言` + (p.stance ? ` — ${p.stance}` : "")));
+  L.push("", "## 話題ごとの発言");
+  for (const t of state.topics) {
+    L.push("", `### ${t.label}（${t.count}発言）`, "");
+    if (t.summary) L.push(t.summary, "");
+    if (t.words.length) L.push(`よく出たワード: ${t.words.map(w => w[0]).join("、")}`, "");
+    L.push(...u.filter(x => x.topic === t.id).map(x => `- [${clock(x.t)}] ${x.speaker}: ${x.text}`));
+  }
+  L.push("", "## 全発言（時系列）", "", ...u.map(x => `- [${clock(x.t)}] ${x.speaker}（${state.topics[x.topic].label}）: ${x.text}`), "");
+  return L.join("\n");
+}
+
+function mapImage() {   // いまの地図を、拡大や移動の状態によらず全体が入る画像にする
+  const box = $("#view").getBBox(), m = 40, w = box.width + m * 2, h = box.height + m * 2;
+  const clone = $("#graph").cloneNode(true);
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("viewBox", `${box.x - m} ${box.y - m} ${w} ${h}`);
+  clone.setAttribute("width", w); clone.setAttribute("height", h);
+  clone.querySelector("#view").removeAttribute("transform");
+  clone.insertAdjacentHTML("afterbegin", `<style>
+    text { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; }
+    .tlabel { fill: #e3e6ec; font-size: 15px; font-weight: 700; text-anchor: middle; paint-order: stroke; stroke: #14161b; stroke-width: 5px; }
+    .tlabel.draft { fill: #8b93a3; font-weight: 400; font-size: 13px; }
+    .kw { text-anchor: middle; fill: #c3c9d6; paint-order: stroke; stroke: #14161b; stroke-width: 4px; }
+    .ring { fill: none; stroke: #ffd866; stroke-width: 3; opacity: 0; } .topic.cur .ring { opacity: 1; } .dim { opacity: .18; }
+  </style><rect x="${box.x - m}" y="${box.y - m}" width="${w}" height="${h}" fill="#14161b"/>`);
+  const img = new Image(), url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], {type: "image/svg+xml"}));
+  img.onload = () => {
+    const c = document.createElement("canvas"), k = 2;
+    c.width = w * k; c.height = h * k;
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    c.toBlob(b => download(b, "png"));
+  };
+  img.src = url;
+}
+
+$("#openTopics").onclick = () => window.open("/static/topics.html", "kaiwa-topics", "width=1200,height=820");
+document.querySelectorAll("[data-save]").forEach(b => b.onclick = () => {
+  if (!state || !state.utts.length) return alert("まだ発言がありません");
+  if (b.dataset.save === "md") download(new Blob([memo()], {type: "text/markdown"}), "md");
+  else if (b.dataset.save === "json") download(new Blob([JSON.stringify(state, null, 1)], {type: "application/json"}), "json");
+  else mapImage();
+});
+
 window.addEventListener("resize", () => { if (state) { renderLanes(); sim.alpha(0.3).restart(); } });
 connect();
 </script>

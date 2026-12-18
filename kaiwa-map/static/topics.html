@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会話マップ：話題一覧</title>
+<style>
+  :root { --bg: #14161b; --panel: #1b1e25; --line: #2c313b; --text: #e3e6ec; --muted: #8b93a3; --accent: #ffd866; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); display: flex; flex-direction: column;
+    font: 14px/1.6 -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  header { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 8px 20px; flex-wrap: wrap; align-items: baseline; }
+  h1 { margin: 0; font-size: 15px; }
+  .muted { color: var(--muted); }
+  #sum { font-size: 12px; }
+  #legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; margin-left: auto; }
+  #legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
+  header label { font-size: 12px; color: var(--muted); }
+  #grid { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: grid; gap: 14px;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); grid-auto-rows: minmax(260px, 46vh); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; }
+  .card.cur { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .top { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+  .name { font-size: 16px; font-weight: 700; display: flex; gap: 8px; align-items: baseline; }
+  .name.draft { color: var(--muted); font-weight: 400; }
+  .name .n { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: auto; white-space: nowrap; }
+  .badge { font-size: 10px; font-weight: 700; background: var(--accent); color: #14161b; border-radius: 9px; padding: 0 8px; white-space: nowrap; }
+  .summary { font-size: 13px; margin-top: 4px; }
+  .share { display: flex; height: 5px; border-radius: 3px; overflow: hidden; margin: 8px 0 6px; background: var(--line); }
+  .kw { display: flex; flex-wrap: wrap; gap: 5px; }
+  .kw span { font-size: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; color: #c3c9d6; }
+  .list { flex: 1; overflow-y: auto; padding: 6px 14px 10px; }
+  .u { padding: 2px 0 2px 9px; border-left: 3px solid; margin: 5px 0; font-size: 13px; }
+  .u .who { font-size: 11px; color: var(--muted); }
+  #empty { margin: auto; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>話題一覧</h1><span id="sum" class="muted"></span>
+  <label><input type="checkbox" id="recent"> 最近話した順に並べる</label>
+  <div id="legend"></div>
+</header>
+<div id="grid"><div id="empty">話し始めると、ここに話題ごとの発言が並びます</div></div>
+<script>
+const COLORS = ["#6cb6ff", "#f69d50", "#8ddb8c", "#dcbdfb", "#f47067", "#39c5cf", "#e0c35a", "#f692ce"];
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const pad = n => String(n).padStart(2, "0");
+const clock = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+let state = null;
+const color = name => COLORS[Math.max(0, state.speakers.findIndex(s => s.name === name)) % COLORS.length];
+
+function render() {
+  if (!state) return;
+  $("#sum").textContent = `${state.topics.length} 話題 ・ ${state.utts.length} 発言`;
+  $("#legend").innerHTML = state.speakers.filter(p => p.count).map(p =>
+    `<span><i style="background:${color(p.name)}"></i>${esc(p.name)}</span>`).join("");
+  const grid = $("#grid");
+  if (!state.utts.length) { grid.innerHTML = '<div id="empty">話し始めると、ここに話題ごとの発言が並びます</div>'; return; }
+
+  // 並べ替えや再描画をしても、各カードのスクロール位置（最下部に追従しているか）を保つ
+  const stuck = {};
+  grid.querySelectorAll(".card").forEach(c => {
+    const l = c.querySelector(".list");
+    stuck[c.dataset.id] = l.scrollHeight - l.scrollTop - l.clientHeight < 30 ? "end" : l.scrollTop;
+  });
+  const lastAt = t => Math.max(...state.utts.filter(u => u.topic === t.id).map(u => u.id));
+  const topics = [...state.topics];
+  if ($("#recent").checked) topics.sort((a, b) => lastAt(b) - lastAt(a));
+
+  grid.innerHTML = topics.map(t => {
+    const total = Math.max(1, t.count), cur = t.id === state.current_topic;
+    return `<div class="card ${cur ? "cur" : ""}" data-id="${t.id}"><div class="top">` +
+      `<div class="name ${t.labeled ? "" : "draft"}">${esc(t.label)}${t.labeled ? "" : "…"}` +
+      (cur ? '<span class="badge">いま</span>' : "") + `<span class="n">${t.count} 発言</span></div>` +
+      (t.summary ? `<div class="summary">${esc(t.summary)}</div>` : "") +
+      `<div class="share">${Object.entries(t.shares).map(([n, c]) =>
+        `<i style="width:${100 * c / total}%;background:${color(n)}" title="${esc(n)} ${c}"></i>`).join("")}</div>` +
+      `<div class="kw">${t.words.map(([w]) => `<span>${esc(w)}</span>`).join("")}</div></div>` +
+      `<div class="list">${state.utts.filter(u => u.topic === t.id).map(u =>
+        `<div class="u" style="border-color:${color(u.speaker)}"><div class="who">${clock(u.t)} ${esc(u.speaker)}</div>${esc(u.text)}</div>`).join("")}</div></div>`;
+  }).join("");
+  grid.querySelectorAll(".card").forEach(c => {
+    const l = c.querySelector(".list"), s = stuck[c.dataset.id];
+    l.scrollTop = s === undefined || s === "end" ? l.scrollHeight : s;
+  });
+}
+
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = e => { state = JSON.parse(e.data); render(); };
+  ws.onclose = () => setTimeout(connect, 1500);
+}
+$("#recent").onchange = render;
+connect();
+</script>
+</body>
+</html>
