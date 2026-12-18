@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>会話マップ</title>
 <link rel="stylesheet" href="/static/theme.css">
+<script src="/static/theme.js"></script>
 <style>
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
@@ -62,7 +63,7 @@
   .sp .n { font-size: 11px; color: var(--muted); text-align: right; }
   .stance { font-size: 12px; color: var(--muted); margin: 0 0 4px 20px; }
   button { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 6px;
-    padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+    padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
   button:hover { color: var(--text); border-color: var(--muted); }
   #logwrap { flex: 1; min-height: 0; display: flex; flex-direction: column; border-bottom: 1px solid var(--line); }
   #loghead { padding: 12px 16px 4px; }
@@ -131,7 +132,7 @@
   <div id="head" class="card">
     <div><h2>いま話していること</h2><div id="now"></div></div>
     <div><h2>議論の向き<span id="phase"></span></h2><div id="dir"></div></div>
-    <div id="recent"><h2>いま出てきたワード<span id="layout">配置<button data-layout="v">縦（出てきた順）</button><button data-layout="free">自由（近さ）</button></span></h2><div id="words"></div></div>
+    <div id="recent"><h2>いま出てきたワード<span id="layout">配置<button data-layout="free">自由（近さ）</button><button data-layout="v">縦（出てきた順）</button></span></h2><div id="words"></div></div>
   </div>
   <div id="flow" class="card">
     <h2>話題の移り変わり <span class="muted" style="letter-spacing:0;font-weight:400">（左から右へ時間が進みます）</span>
@@ -154,7 +155,8 @@
 <aside>
   <section id="status"></section>
   <section id="save"><span class="muted">保存</span>
-    <button data-save="md">議事メモ</button><button data-save="png">地図の画像</button><button data-save="json">データ</button></section>
+    <button data-save="md">議事メモ</button><button data-save="png">地図の画像</button><button data-save="json">データ</button>
+    <button id="themeBtn" style="margin-left:auto" title="配色を切り替える"></button></section>
   <section id="wins" class="saverow"><span class="muted">別ウインドウ</span>
     <button id="openDash">ダッシュボード</button><button id="openTopics">話題一覧</button></section>
   <section id="outcome"></section>
@@ -192,8 +194,8 @@ const zoom = d3.zoom().scaleExtent([0.3, 4]).on("zoom", e => view.attr("transfor
 svg.call(zoom).on("click", () => { selected = null; render(); });
 
 // 配置：「縦」は話題を出てきた順に上から並べる。「自由」は内容の近さで散らばる。
-let layout = "v", panKey = "";
-try { layout = localStorage.getItem("kaiwa-layout") || "v"; } catch (e) {}
+let layout = "free", panKey = "";
+try { layout = localStorage.getItem("kaiwa-layout") || "free"; } catch (e) {}
 const vertical = () => layout === "v";
 function setLayout(v) {
   layout = v; panKey = "";
@@ -215,6 +217,21 @@ function keepLeft(alpha) {
     if (n.kind !== "u") continue;
     const t = nodes.get("t" + n.data.topic), over = n.x - (t.x - 4);
     if (over > 0) n.vx -= over * 0.25 * alpha + 0.4 * alpha;
+  }
+}
+
+// 自由な配置では、話題が画面の外や上下のカードの下へ出ないよう、縁から押し戻す
+let box = null;
+function measureBox() {
+  const w = $("#map").clientWidth, h = $("#map").clientHeight;
+  box = {l: 100, r: w - 100, t: $("#head").offsetHeight + 70, b: h - $("#flow").offsetHeight - 100};
+}
+function keepIn(alpha) {
+  if (vertical() || !box) return;
+  for (const n of nodes.values()) {
+    if (n.kind !== "t") continue;
+    if (n.x < box.l) n.vx += (box.l - n.x) * alpha; else if (n.x > box.r) n.vx += (box.r - n.x) * alpha;
+    if (n.y < box.t) n.vy += (box.t - n.y) * alpha; else if (n.y > box.b) n.vy += (box.b - n.y) * alpha;
   }
 }
 
@@ -273,6 +290,7 @@ function syncGraph() {
     .force("y", d3.forceY(d => V && d.kind === "t" ? d.ty : centerY()).strength(d => V ? (d.kind === "t" ? 0.5 : 0) : 0.09))
     .force("collide", d3.forceCollide(d => d.kind === "t" ? tr(d.data) + (V ? 4 : 50) : 6))
     .force("left", keepLeft)
+    .force("inside", keepIn)
     .force("link", d3.forceLink(V ? stems : [...stems, ...sims])
       .distance(l => l.kind === "stem" ? tr(l.target.data) + 12 : 230)
       .strength(l => l.kind === "stem" ? 0.9 : 0.2));
@@ -521,6 +539,7 @@ function render() {
   if (stick) log.scrollTop = log.scrollHeight;
   renderDigest();
   renderLanes();
+  measureBox();
   syncGraph();
 }
 
@@ -614,6 +633,10 @@ $("#glsave").onclick = () => {
 };
 document.querySelectorAll("#layout button").forEach(b => b.onclick = () => setLayout(b.dataset.layout));
 $("#openDash").onclick = () => window.open("/static/dashboard.html", "kaiwa-dash", "width=1280,height=860");
+const themeLabel = () => $("#themeBtn").textContent = kaiwaTheme.get() === "dark" ? "明るく" : "暗く";
+$("#themeBtn").onclick = () => kaiwaTheme.toggle();
+window.addEventListener("kaiwa-theme", themeLabel);
+themeLabel();
 $("#openTopics").onclick = () => window.open("/static/topics.html", "kaiwa-topics", "width=1200,height=820");
 document.querySelectorAll("[data-save]").forEach(b => b.onclick = () => {
   if (!state || !state.utts.length) return alert("まだ発言がありません");
@@ -622,7 +645,7 @@ document.querySelectorAll("[data-save]").forEach(b => b.onclick = () => {
   else mapImage();
 });
 
-window.addEventListener("resize", () => { if (state) { renderLanes(); sim.alpha(0.3).restart(); } });
+window.addEventListener("resize", () => { if (state) { measureBox(); renderLanes(); sim.alpha(0.3).restart(); } });
 connect();
 </script>
 </body>
