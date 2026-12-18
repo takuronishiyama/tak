@@ -382,6 +382,15 @@ def build_app(args) -> FastAPI:
             dirty.set()
             print(f"[resume] {src.name} から {len(board.utts)} 件の発言を読み込みました。")
 
+    def write_text(utts):
+        """文字起こしを、発言のたびにテキストファイルへ書き足す（1行に1発言。時刻・話者つき）。"""
+        with log_path.with_suffix(".txt").open("a", encoding="utf-8") as f:
+            for u in utts:
+                f.write(f'[{time.strftime("%H:%M:%S", time.localtime(u["t"]))}] {u["speaker"]}: {u["text"]}\n')
+
+    if args.resume is not None and not args.no_log and board.utts and not log_path.with_suffix(".txt").exists():
+        write_text(board.utts)  # テキスト保存に対応する前のログから復元したとき
+
     async def publish():
         msg = json.dumps(board.snapshot(), ensure_ascii=False)
         for ws in list(clients):
@@ -398,6 +407,7 @@ def build_app(args) -> FastAPI:
         if not args.no_log:
             with log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(utt, ensure_ascii=False) + "\n")
+            write_text([utt])
         dirty.set()
         await publish()
 

@@ -17,6 +17,8 @@
   button { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 6px;
     padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
   button:hover { color: var(--text); border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 700; }
+  button.primary:hover { color: var(--bg); filter: brightness(1.08); }
   ul { margin: 0 0 8px; padding-left: 18px; font-size: 13px; }
   ul:last-child { margin-bottom: 0; }
   textarea, input { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 6px 8px; font: inherit; }
@@ -167,10 +169,11 @@
   <div class="nowbox"><h2>議論の向き<span id="phase"></span></h2><div id="dir"></div></div>
   <div id="tools">
     <div class="toolrow"><span class="muted">保存</span>
-      <button data-save="md">議事メモ</button><button data-save="png">地図の画像</button><button data-save="json">データ</button>
+      <button data-save="md">議事メモ</button><button data-save="txt" title="時刻・話者つきの文字起こしをテキストで保存">文字起こし</button><button data-save="png">地図の画像</button><button data-save="json">データ</button>
       <span class="gap"></span><span class="muted">別ウインドウ</span>
       <button id="openDash">ダッシュボード</button><button id="openTopics">話題一覧</button>
-      <span class="gap"></span><button id="themeBtn" title="配色を切り替える"></button></div>
+      <span class="gap"></span><button id="themeBtn" title="配色を切り替える"></button>
+      <button id="finish" class="primary" title="ここまでのまとめを Word 文書（docx）で保存します。記録は消えません">終了（まとめを出力）</button></div>
     <div id="status"></div>
   </div>
 </header>
@@ -716,12 +719,128 @@ $("#f").onsubmit = e => {
 // ---------- 保存（会話を止めずに、その時点までの内容をこのMacにダウンロードする） ----------
 const pad = n => String(n).padStart(2, "0");
 const clock = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
-function download(blob, ext) {
+function download(blob, ext, name = "kaiwa-map") {
   const d = new Date(), a = document.createElement("a");
-  a.download = `kaiwa-map-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.${ext}`;
+  a.download = `${name}-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.${ext}`;
   a.href = URL.createObjectURL(blob);
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+const topicName = t => t.labeled ? t.label : (t.words.slice(0, 4).map(w => w[0]).join("・") || t.label);
+function topicsInOrder() {   // 出てきた順の話題と、それぞれの始まりの時刻
+  const first = {};
+  for (const u of state.utts) if (!(u.topic in first)) first[u.topic] = u.t;
+  return state.topics.filter(t => t.count).sort((a, b) => first[a.id] - first[b.id]).map(t => ({t, start: first[t.id]}));
+}
+// 文字起こし（テキスト）：1行に1発言。時刻・話者つき
+function transcript() {
+  const u = state.utts, day = new Date(u[0].t * 1000);
+  return [`会話マップ 文字起こし ${day.getFullYear()}/${day.getMonth() + 1}/${day.getDate()} ${clock(u[0].t)}〜${clock(u[u.length - 1].t)}`, "",
+    ...u.map(x => `[${clock(x.t)}] ${x.speaker}: ${x.text}`), ""].join("\n");
+}
+
+// ---------- まとめを Word 文書（docx）で書き出す。外部の部品を使わず、この画面の中だけで作る ----------
+const CRC = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function zip(files, type) {   // 無圧縮の zip（docx の入れ物）
+  const enc = new TextEncoder(), parts = [], central = [];
+  let off = 0;
+  for (const [name, text] of files) {
+    const n = enc.encode(name), d = enc.encode(text), crc = crc32(d);
+    const h = new DataView(new ArrayBuffer(30)), c = new DataView(new ArrayBuffer(46));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(12, 0x21, true);
+    h.setUint32(14, crc, true); h.setUint32(18, d.length, true); h.setUint32(22, d.length, true); h.setUint16(26, n.length, true);
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(14, 0x21, true);
+    c.setUint32(16, crc, true); c.setUint32(20, d.length, true); c.setUint32(24, d.length, true); c.setUint16(28, n.length, true); c.setUint32(42, off, true);
+    parts.push(h.buffer, n, d); central.push(c.buffer, n);
+    off += 30 + n.length + d.length;
+  }
+  const size = central.reduce((a, b) => a + b.byteLength, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+  e.setUint32(12, size, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...central, e.buffer], {type});
+}
+function summaryDocx() {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"', XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const x = v => String(v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
+  const B = [], P = (text, style) => B.push(`<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ""}<w:r><w:t xml:space="preserve">${x(text)}</w:t></w:r></w:p>`);
+  const H1 = t => P(t, "Heading1"), li = t => P("・" + t, "Bullet"), note = t => P(t, "Note");
+  const u = state.utts, hm = t => clock(t).slice(0, 5), day = new Date(u[0].t * 1000), cutText = (v, n) => v.length > n ? v.slice(0, n) + "…" : v;
+  const ai = (state.overall || []).length > 0, order = topicsInOrder();
+
+  P("会議のまとめ", "Title");
+  P(`日時：${day.getFullYear()}年${day.getMonth() + 1}月${day.getDate()}日 ${hm(u[0].t)}〜${hm(u[u.length - 1].t)}（約${Math.max(1, Math.round((u[u.length - 1].t - u[0].t) / 60))}分）`);
+  P(`話者：${state.speakers.filter(p => p.count).map(p => `${p.name}（${p.count}発言）`).join("、")}`);
+  P(`発言数：${u.length}　話題数：${order.length}`);
+  if (!ai) note("※ この文書は文章による要約ではなく、発言から機械的に抜き出したワードと発言でまとめています。");
+
+  H1("要約");
+  if (ai) state.overall.forEach(li);
+  else order.forEach(({t, start}) => li(`${topicName(t)}（${hm(start)}〜、${t.count}発言）`));
+  if (state.now) { H1("最後に話していたこと"); P(state.now); }
+  if (state.direction) { H1("議論の向き"); P(state.direction + (state.phase ? `（${state.phase}）` : "")); }
+
+  H1("アジェンダ（話題ごと）");
+  order.forEach(({t, start}, i) => {
+    P(`${i + 1}. ${topicName(t)}`, "Heading2");
+    if (t.summary) P(t.summary);
+    const words = t.words.map(w => w[0]);
+    if (words.length) P(`よく出たワード：${words.join("、")}`);
+    if (!t.summary) {   // 要約がないときは、その話題を代表する発言を2つ添える
+      const mine = u.filter(v => v.topic === t.id), score = v => v.words.filter(w => words.includes(w)).length * 100 + Math.min(v.text.length, 80);
+      [...mine].sort((a, b) => score(b) - score(a)).slice(0, 2).sort((a, b) => a.id - b.id).forEach(v => li(`${v.speaker}「${cutText(v.text, 120)}」`));
+    }
+    note(`${hm(start)}〜　${t.count}発言（${Object.entries(t.shares).map(([who, n]) => `${who} ${n}`).join("、")}）`);
+  });
+
+  if (ai || state.decided.length) { H1("決まったこと"); state.decided.length ? state.decided.forEach(li) : P("（記録なし）"); }
+  if (ai || state.open.length) { H1("まだ決まっていないこと"); state.open.length ? state.open.forEach(li) : P("（記録なし）"); }
+  const tasks = state.tasks || [];
+  if (tasks.length) { H1("タスク"); tasks.forEach(t => li(`${t.who || "担当未定"}：${t.what}` + (t.due ? `（期限：${t.due}）` : ""))); }
+  else {
+    const cand = u.filter(v => v.text.length >= 10 && TASK_RE.test(v.text));
+    if (ai) { H1("タスク"); P("（記録なし）"); }
+    else if (cand.length) {
+      H1("タスク候補");
+      note("やること・頼みごとらしい言い回しの発言を機械的に拾ったものです。内容は確認してください。");
+      cand.forEach(v => li(`[${hm(v.t)}] ${v.speaker}：${cutText(v.text, 140)}`));
+    }
+  }
+  const ds = (state.digests || []).filter(d => u[d.from] && u[d.to]);
+  if (ds.length) { H1("流れの要約（時系列）"); ds.forEach(d => li(`[${hm(u[d.from].t)}〜${hm(u[d.to].t)}] ${d.text}`)); }
+  const st = state.speakers.filter(p => p.stance);
+  if (st.length) { H1("各話者のスタンス"); st.forEach(p => li(`${p.name}：${p.stance}`)); }
+  note(`会話マップで作成。全文は「文字起こし」のテキストを参照してください。`);
+
+  const style = (id, name, pPr, rPr) => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/><w:pPr>${pPr}</w:pPr><w:rPr>${rPr}</w:rPr></w:style>`;
+  const styles = `${XML}<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Yu Gothic" w:hAnsi="Yu Gothic" w:eastAsia="Yu Gothic" w:cs="Yu Gothic"/>` +
+    `<w:sz w:val="21"/><w:szCs w:val="21"/><w:lang w:val="en-US" w:eastAsia="ja-JP"/></w:rPr></w:rPrDefault>` +
+    `<w:pPrDefault><w:pPr><w:spacing w:after="80" w:line="320" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>` +
+    `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>` +
+    style("Title", "Title", '<w:spacing w:after="160"/>', '<w:b/><w:sz w:val="36"/><w:szCs w:val="36"/>') +
+    style("Heading1", "heading 1", '<w:keepNext/><w:spacing w:before="360" w:after="120"/><w:outlineLvl w:val="0"/>', '<w:b/><w:sz w:val="26"/><w:szCs w:val="26"/>') +
+    style("Heading2", "heading 2", '<w:keepNext/><w:spacing w:before="200" w:after="60"/><w:outlineLvl w:val="1"/>', '<w:b/><w:sz w:val="22"/><w:szCs w:val="22"/>') +
+    style("Bullet", "Bullet", '<w:ind w:left="420" w:hanging="210"/>', "") +
+    style("Note", "Note", "", '<w:color w:val="7F7F7F"/><w:sz w:val="18"/><w:szCs w:val="18"/>') + `</w:styles>`;
+  const doc = `${XML}<w:document ${W}><w:body>${B.join("")}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>` +
+    `<w:pgMar w:top="1418" w:right="1418" w:bottom="1418" w:left="1418" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+  const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", CT = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+  return zip([
+    ["[Content_Types].xml", `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
+      `<Override PartName="/word/document.xml" ContentType="${CT}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${CT}.styles+xml"/></Types>`],
+    ["_rels/.rels", `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      `<Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`],
+    ["word/document.xml", doc],
+    ["word/styles.xml", styles],
+    ["word/_rels/document.xml.rels", `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
+  ], `${CT}.document`);
 }
 
 function memo() {
@@ -793,9 +912,14 @@ $("#themeBtn").onclick = () => kaiwaTheme.toggle();
 window.addEventListener("kaiwa-theme", themeLabel);
 themeLabel();
 $("#openTopics").onclick = () => window.open("/static/topics.html", "kaiwa-topics", "width=1200,height=820");
+$("#finish").onclick = () => {
+  if (!state || !state.utts.length) return alert("まだ発言がありません");
+  if (confirm("ここまでの内容を「まとめ」として Word 文書（docx）で保存します。\n記録は消えず、このあとも続けて使えます。")) download(summaryDocx(), "docx", "kaiwa-matome");
+};
 document.querySelectorAll("[data-save]").forEach(b => b.onclick = () => {
   if (!state || !state.utts.length) return alert("まだ発言がありません");
   if (b.dataset.save === "md") download(new Blob([memo()], {type: "text/markdown"}), "md");
+  else if (b.dataset.save === "txt") download(new Blob([transcript()], {type: "text/plain"}), "txt", "kaiwa-mojiokoshi");
   else if (b.dataset.save === "json") download(new Blob([JSON.stringify(state, null, 1)], {type: "application/json"}), "json");
   else mapImage();
 });
