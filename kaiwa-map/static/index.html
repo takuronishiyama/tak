@@ -562,6 +562,8 @@ function memo() {
   if (state.direction) L.push("", "## 議論の向き", "", state.direction + (state.phase ? `（${state.phase}）` : ""));
   list("決まったこと", state.decided);
   list("まだ決まっていないこと", state.open);
+  const ds = (state.digests || []).filter(d => u[d.from] && u[d.to]);
+  if (ds.length) L.push("", "## 流れの要約", "", ...ds.map(d => `- [${clock(u[d.from].t)}〜${clock(u[d.to].t)}] ${d.text}`));
   list("話者", state.speakers.filter(p => p.count).map(p => `${p.name}: ${p.count}発言` + (p.stance ? ` — ${p.stance}` : "")));
   L.push("", "## 話題ごとの発言");
   for (const t of state.topics) {

@@ -108,6 +108,8 @@ class Board:
         self.decided: list[str] = []
         self.open: list[str] = []
         self.current_topic: int | None = None
+        self.digests: list[dict] = []        # 確定した「直近の要約」{from, to, text}（from/to は発言ID）
+        self.pending: dict | None = None     # まだ発言が続いている区間の要約（次の周期で書き直す）
 
     def add(self, speaker: str, text: str, t: float | None = None) -> dict:
         vec = self.embed(text)
@@ -192,6 +194,7 @@ class Board:
             "phase": self.phase or self.motion(),
             "decided": self.decided,
             "open": self.open,
+            "digests": self.digests + ([self.pending] if self.pending else []),
             "status": self.status,
         }
 
@@ -209,6 +212,7 @@ INSIGHT_SYSTEM = """あなたは進行中の会議をリアルタイムで整理
 - phase: 議論のいまの状態を選択肢から1つ。
 - decided: ここまでに合意・決定したこと（短い箇条書き、なければ空）。はっきり合意した発言があるものだけ。
 - open: まだ決まっていない論点（短い箇条書き、なければ空）。
+- recent: 「要約する発言」に並んだ発言で何が話されたかを1〜2文で。誰が何を言ったかが分かるように書く。
 - speakers: 各話者がどんな立場・関心で発言しているかを1文ずつ。発言から読み取れることだけを書き、推測で人物像を作らない。
 
 渡された話題IDと話者名はそのまま使い、新しいものを作らないでください。"""
@@ -226,6 +230,7 @@ INSIGHT_SCHEMA = {
             },
         },
         "now": {"type": "string"},
+        "recent": {"type": "string"},
         "direction": {"type": "string"},
         "phase": {"type": "string", "enum": ["広げている", "深めている", "まとめに向かっている", "意見が割れている", "停滞している"]},
         "decided": {"type": "array", "items": {"type": "string"}},
@@ -240,9 +245,19 @@ INSIGHT_SCHEMA = {
             },
         },
     },
-    "required": ["topics", "now", "direction", "phase", "decided", "open", "speakers"],
+    "required": ["topics", "now", "recent", "direction", "phase", "decided", "open", "speakers"],
     "additionalProperties": False,
 }
+
+
+DIGEST_UTTS, DIGEST_SECONDS, DIGEST_MAX = 6, 90, 40  # 要約ひとかたまりの目安（発言数・秒）と、一度に渡す上限
+
+
+def digest_range(board: Board) -> tuple[int, int]:
+    """まだ要約が確定していない発言の範囲。たまりすぎているとき（復元直後など）は新しい分だけにする。"""
+    start = board.digests[-1]["to"] + 1 if board.digests else 0
+    end = len(board.utts) - 1
+    return max(start, end - DIGEST_MAX + 1), end
 
 
 def insight_payload(board: Board) -> str:
@@ -251,7 +266,9 @@ def insight_payload(board: Board) -> str:
                "直近の発言（最大10件）": [line(board.utts[i]) for i in t["utts"][-10:]]}
               for t in board.topics]
     recent = [f'[話題{u["topic"]}] {line(u)}' for u in board.utts[-15:]]
-    return json.dumps({"話題": topics, "直近の流れ": recent}, ensure_ascii=False, indent=1)
+    a, b = digest_range(board)
+    return json.dumps({"話題": topics, "直近の流れ": recent, "要約する発言": [line(u) for u in board.utts[a : b + 1]]},
+                      ensure_ascii=False, indent=1)
 
 
 async def insight_loop(board: Board, dirty: asyncio.Event, publish, enabled: bool = True):
@@ -272,6 +289,8 @@ async def insight_loop(board: Board, dirty: asyncio.Event, publish, enabled: boo
         dirty.clear()
         if not board.utts:
             continue
+        a, b = digest_range(board)
+        first = board.utts[a] if a <= b else None  # すべて要約済みなら None
         try:
             resp = await client.messages.create(
                 model=CLAUDE_MODEL,
@@ -291,6 +310,12 @@ async def insight_loop(board: Board, dirty: asyncio.Event, publish, enabled: boo
                 board.now, board.direction, board.phase = data["now"], data["direction"], data["phase"]
                 board.decided, board.open = data["decided"], data["open"]
                 board.stances = {s["name"]: s["stance"] for s in data["speakers"]}
+                # 直近の要約：発言がたまるまでは同じ区間を書き直し、たまったら確定して次の区間へ
+                if first is not None and data["recent"].strip() and a < len(board.utts) and board.utts[a] is first:
+                    board.pending = {"from": a, "to": b, "text": data["recent"].strip()}
+                    if b - a + 1 >= DIGEST_UTTS or board.utts[b]["t"] - first["t"] > DIGEST_SECONDS:
+                        board.digests.append(board.pending)
+                        board.pending = None
                 board.status["claude"] = CLAUDE_MODEL
                 await publish()
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError, TypeError) as e:
