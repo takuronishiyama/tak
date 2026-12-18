@@ -77,6 +77,12 @@
 
   .tlabel { fill: var(--text); font-size: 15px; font-weight: 700; text-anchor: middle; paint-order: stroke;
     stroke: var(--bg); stroke-width: 5px; }
+  .say { font-size: 13px; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; pointer-events: none; }
+  #layout { position: absolute; top: 10px; right: 12px; display: flex; align-items: center; font-size: 11px; color: var(--muted); }
+  #layout button { border-radius: 0; margin-left: -1px; }
+  #layout button:first-of-type { border-radius: 6px 0 0 6px; margin-left: 6px; }
+  #layout button:last-of-type { border-radius: 0 6px 6px 0; }
+  #layout button.on { background: var(--accent); border-color: var(--accent); color: var(--bg); }
   .tlabel.draft { fill: var(--muted); font-weight: 400; font-size: 13px; }
   .ring { fill: none; stroke: var(--accent); stroke-width: 3; opacity: 0; }
   .topic.cur .ring { opacity: 1; }
@@ -101,6 +107,7 @@
     <div><h2>いま話していること</h2><div id="now"></div></div>
     <div><h2>議論の向き<span id="phase"></span></h2><div id="dir"></div></div>
     <div id="recent"><h2>いま出てきたワード</h2><div id="words"></div></div>
+    <div id="layout">配置<button data-layout="v">縦（出てきた順）</button><button data-layout="free">自由（近さ）</button></div>
   </div>
   <div id="flow" class="card">
     <h2>話題の移り変わり <span class="muted" style="letter-spacing:0;font-weight:400">（左から右へ時間が進みます）</span>
@@ -151,19 +158,54 @@ const select = id => { selected = selected === id ? null : id; render(); };
 const svg = d3.select("#graph"), view = d3.select("#view");
 const nodes = new Map();   // key → ノード（位置を保持）
 const tr = t => 18 + 5 * Math.sqrt(t.count);
-svg.call(d3.zoom().scaleExtent([0.3, 4]).on("zoom", e => view.attr("transform", e.transform)))
-   .on("click", () => { selected = null; render(); });
+const zoom = d3.zoom().scaleExtent([0.3, 4]).on("zoom", e => view.attr("transform", e.transform));
+svg.call(zoom).on("click", () => { selected = null; render(); });
+
+// 配置：「縦」は話題を出てきた順に上から並べる。「自由」は内容の近さで散らばる。
+let layout = "v", panKey = "";
+try { layout = localStorage.getItem("kaiwa-layout") || "v"; } catch (e) {}
+const vertical = () => layout === "v";
+function setLayout(v) {
+  layout = v; panKey = "";
+  try { localStorage.setItem("kaiwa-layout", v); } catch (e) {}
+  if (!vertical()) svg.transition().duration(500).call(zoom.transform, d3.zoomIdentity);
+  render();
+}
 const centerY = () => {   // 上下のカードを避けた中央
   const top = $("#head").offsetHeight + 14, bottom = $("#flow").offsetHeight + 14;
   return top + ($("#map").clientHeight - top - bottom) / 2;
 };
 
-const sim = d3.forceSimulation()
-  .force("charge", d3.forceManyBody().strength(d => d.kind === "t" ? -1200 : -25))
-  .force("x", d3.forceX(() => $("#map").clientWidth / 2).strength(0.03))
-  .force("y", d3.forceY(centerY).strength(0.09))
-  .force("collide", d3.forceCollide(d => d.kind === "t" ? tr(d.data) + 50 : 6))
-  .on("tick", tick);
+const sim = d3.forceSimulation().on("tick", tick);
+
+// 縦の配置では、発言の点を話題の左側に寄せる（右側に話題名とワードを書くため）
+function keepLeft(alpha) {
+  if (!vertical()) return;
+  for (const n of nodes.values()) {
+    if (n.kind !== "u") continue;
+    const t = nodes.get("t" + n.data.topic), over = n.x - (t.x - 4);
+    if (over > 0) n.vx -= over * 0.25 * alpha + 0.4 * alpha;
+  }
+}
+
+// 縦の配置での各話題の置き場所を決め、いまの話題が画面に入るように動かす
+function placeVertical() {
+  const w = $("#map").clientWidth, h = $("#map").clientHeight;
+  const top = $("#head").offsetHeight + 14, bottom = $("#flow").offsetHeight + 14, avail = h - top - bottom;
+  const rows = state.topics.map(t => Math.max(2 * (tr(t) + 18), 92) + 22), total = rows.reduce((a, b) => a + b, 0);
+  let y = top + Math.max(16, (avail - total) / 2);
+  state.topics.forEach((t, i) => {
+    const n = nodes.get("t" + t.id);
+    n.tx = Math.max(190, w * 0.3); n.ty = y + rows[i] / 2;
+    y += rows[i];
+  });
+  const cur = nodes.get("t" + state.current_topic), key = `${state.current_topic}/${state.topics.length}/${h}`;
+  if (cur && key !== panKey) {   // 話題が切り替わったときだけ動かす（手で動かした位置を毎回戻さない）
+    panKey = key;
+    const centerOn = total > avail ? cur.ty + (h / 2 - centerY()) : h / 2;
+    svg.transition().duration(600).call(zoom.transform, d3.zoomIdentity.translate(0, h / 2 - centerOn));
+  }
+}
 
 function syncGraph() {
   const w = $("#map").clientWidth, live = new Set();
@@ -172,8 +214,8 @@ function syncGraph() {
     let n = nodes.get(k);
     if (!n) {
       const from = nodes.get("t" + (t.id - 1));
-      n = {key: k, kind: "t", x: (from ? from.x : w / 2) + (Math.random() - .5) * 160,
-           y: (from ? from.y : centerY()) + (Math.random() - .5) * 120};
+      n = {key: k, kind: "t", x: (from ? from.x : w / 2) + (vertical() ? 0 : (Math.random() - .5) * 160),
+           y: (from ? from.y : centerY()) + (vertical() ? 120 : (Math.random() - .5) * 120)};
       nodes.set(k, n);
     }
     n.data = t;
@@ -193,11 +235,20 @@ function syncGraph() {
   const N = k => nodes.get(k);
   const stems = state.utts.map(u => ({source: N("u" + u.id), target: N("t" + u.topic), kind: "stem"}));
   const sims = state.links.map(l => ({source: N("t" + l.a), target: N("t" + l.b), kind: "sim", sim: l.sim}));
-  sim.nodes([...nodes.values()]);
-  sim.force("link", d3.forceLink([...stems, ...sims])
-    .distance(l => l.kind === "stem" ? tr(l.target.data) + 12 : 230)
-    .strength(l => l.kind === "stem" ? 0.9 : 0.2));
+  const V = vertical();
+  if (V) placeVertical();
+  sim.nodes([...nodes.values()])
+    .force("charge", d3.forceManyBody().strength(d => d.kind === "t" ? (V ? -60 : -1200) : -25))
+    .force("x", d3.forceX(d => V && d.kind === "t" ? d.tx : w / 2).strength(d => V ? (d.kind === "t" ? 0.5 : 0) : 0.03))
+    .force("y", d3.forceY(d => V && d.kind === "t" ? d.ty : centerY()).strength(d => V ? (d.kind === "t" ? 0.5 : 0) : 0.09))
+    .force("collide", d3.forceCollide(d => d.kind === "t" ? tr(d.data) + (V ? 4 : 50) : 6))
+    .force("left", keepLeft)
+    .force("link", d3.forceLink(V ? stems : [...stems, ...sims])
+      .distance(l => l.kind === "stem" ? tr(l.target.data) + 12 : 230)
+      .strength(l => l.kind === "stem" ? 0.9 : 0.2));
   sim.alpha(0.6).restart();
+  d3.select("#sims").style("display", V ? "none" : null);
+  document.querySelectorAll("#layout button").forEach(b => b.classList.toggle("on", b.dataset.layout === layout));
 
   d3.select("#stems").selectAll("line").data(stems, d => d.source.key).join("line")
     .attr("stroke", "var(--link)").attr("stroke-width", 1);
@@ -237,6 +288,7 @@ function syncGraph() {
       g.append("g").attr("class", "pie");
       g.append("text").attr("class", "tlabel");
       g.append("text").attr("class", "kw");
+      g.append("text").attr("class", "say");
       return g;
     })
     .classed("cur", d => d.data.id === state.current_topic)
@@ -248,19 +300,27 @@ function syncGraph() {
       g.select(".pie").selectAll("path").data(pie(Object.entries(d.data.shares))).join("path")
         .attr("d", d3.arc().innerRadius(r * 0.45).outerRadius(r))
         .attr("fill", a => color(a.data[0])).attr("stroke", "var(--bg)").attr("stroke-width", 1.5);
-      g.select(".tlabel").attr("y", r + 40).classed("draft", !d.data.labeled)
-        .text(d.data.label + (d.data.labeled ? "" : "…"));
+      // 自由配置では円の下に中央ぞろえ、縦の配置では円の右に左ぞろえで書く
+      const tx = V ? r + 20 : 0, anchor = V ? "start" : "middle";
+      g.select(".tlabel").attr("x", tx).attr("y", V ? -8 : r + 40).style("text-anchor", anchor)
+        .classed("draft", !d.data.labeled).text(d.data.label + (d.data.labeled ? "" : "…"));
       // その話題で出てきたワード：多く出た語ほど大きく、1行12文字を目安に折り返す
       const lines = [[]];
       for (const [w, n] of d.data.words.filter(([w]) => w !== d.data.label)) {
         const cur = lines[lines.length - 1];
-        if (cur.length && cur.reduce((a, x) => a + x[0].length + 1, 0) + w.length > 12) lines.push([[w, n]]);
+        if (cur.length && cur.reduce((a, x) => a + x[0].length + 1, 0) + w.length > (V ? 26 : 12)) lines.push([[w, n]]);
         else cur.push([w, n]);
       }
-      g.select(".kw").attr("y", r + 44).selectAll("tspan.l").data(lines.filter(l => l.length)).join("tspan")
-        .attr("class", "l").attr("x", 0).attr("dy", "1.5em")
+      const shown = lines.filter(l => l.length);
+      g.select(".kw").attr("y", V ? -6 : r + 44).style("text-anchor", anchor).selectAll("tspan.l").data(shown).join("tspan")
+        .attr("class", "l").attr("x", tx).attr("dy", "1.5em")
         .selectAll("tspan").data(l => l).join("tspan")
         .attr("font-size", ([, n]) => Math.min(12 + (n - 1) * 1.5, 17)).text(([w], i) => (i ? "・" : "") + w);
+      // 縦の配置では、いまの話題の横に最新の発言を添える
+      const isCur = d.data.id === state.current_topic, u = state.utts[state.utts.length - 1];
+      g.select(".say").attr("x", tx).attr("y", -6 + 21 * shown.length + 24)
+        .attr("fill", V && isCur ? color(u.speaker) : "none")
+        .text(V && isCur ? `${u.speaker}「${u.text.length > 34 ? u.text.slice(0, 34) + "…" : u.text}」` : "");
     });
 }
 
@@ -273,6 +333,8 @@ function tick() {
     const a = tr(d.from.data) + 9, b = tr(d.to.data) + 16;
     const x1 = d.from.x + dx / len * a, y1 = d.from.y + dy / len * a;
     const x2 = d.to.x - dx / len * b, y2 = d.to.y - dy / len * b;
+    if (vertical())   // 縦の配置では、下りも上りも左側にふくらませる（右側の文字にかぶせない）
+      return `M${x1},${y1} Q${(x1 + x2) / 2 - Math.abs(dy) * (dy > 0 ? .16 : .3) - 20},${(y1 + y2) / 2} ${x2},${y2}`;
     return `M${x1},${y1} Q${(x1 + x2) / 2 - dy * .15},${(y1 + y2) / 2 + dx * .15} ${x2},${y2}`;
   });
   d3.select("#utts").selectAll("circle").attr("cx", d => d.x).attr("cy", d => d.y);
@@ -438,6 +500,7 @@ function mapImage() {   // いまの地図を、拡大や移動の状態によ�
     text { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; }
     .tlabel { fill: var(--text); font-size: 15px; font-weight: 700; text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 5px; }
     .tlabel.draft { fill: var(--muted); font-weight: 400; font-size: 13px; }
+    .say { font-size: 13px; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
     .kw { text-anchor: middle; fill: var(--text2); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
     .ring { fill: none; stroke: var(--accent); stroke-width: 3; opacity: 0; } .topic.cur .ring { opacity: 1; } .dim { opacity: .18; }
   </style><rect x="${box.x - m}" y="${box.y - m}" width="${w}" height="${h}" fill="var(--bg)"/>`);
@@ -457,6 +520,7 @@ $("#glsave").onclick = () => {
   send({type: "glossary", text: $("#gl").value});
   delete $("#gl").dataset.dirty; $("#glnote").textContent = "保存しました。次の発話から反映されます";
 };
+document.querySelectorAll("#layout button").forEach(b => b.onclick = () => setLayout(b.dataset.layout));
 $("#openDash").onclick = () => window.open("/static/dashboard.html", "kaiwa-dash", "width=1280,height=860");
 $("#openTopics").onclick = () => window.open("/static/topics.html", "kaiwa-topics", "width=1200,height=820");
 document.querySelectorAll("[data-save]").forEach(b => b.onclick = () => {

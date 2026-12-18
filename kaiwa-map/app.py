@@ -109,7 +109,7 @@ class Board:
         self.open: list[str] = []
         self.current_topic: int | None = None
 
-    def add(self, speaker: str, text: str) -> dict:
+    def add(self, speaker: str, text: str, t: float | None = None) -> dict:
         vec = self.embed(text)
         substantive = len(text) >= MIN_SUBSTANTIVE
         topic = self._pick_topic(vec, substantive)
@@ -121,7 +121,7 @@ class Board:
             topic["sum"] = topic["sum"] + vec
             n = float(np.linalg.norm(topic["sum"]))
             topic["centroid"] = topic["sum"] / n if n else vec
-        utt = {"id": len(self.utts), "t": time.time(), "speaker": speaker, "text": text, "topic": topic["id"],
+        utt = {"id": len(self.utts), "t": t or time.time(), "speaker": speaker, "text": text, "topic": topic["id"],
                "words": extract_words(text)}
         topic["utts"].append(utt["id"])
         self.utts.append(utt)
@@ -318,6 +318,27 @@ def build_app(args) -> FastAPI:
         log_dir.mkdir(exist_ok=True)
     log_path = log_dir / time.strftime("%Y%m%d-%H%M%S.jsonl")
 
+    if args.resume is not None:  # 前回の発言ログを読み直して地図を作り直し、同じログに続きを書く
+        src = Path(args.resume) if args.resume else max(log_dir.glob("*.jsonl"), default=None)
+        if src is None or not src.exists():
+            print("[resume] 読み込める発言ログが見つかりません。新しく始めます。")
+        else:
+            for line in src.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                    if row.get("reset"):
+                        board.reset()
+                    elif str(row.get("text", "")).strip():
+                        board.add(str(row.get("speaker") or board.current_speaker), row["text"].strip(), row.get("t"))
+                except (ValueError, AttributeError):
+                    continue  # 途中で切れた行などは飛ばす
+            log_path = src
+            if not args.no_log and src.stat().st_size and not src.read_bytes().endswith(b"\n"):
+                with src.open("a", encoding="utf-8") as f:  # 切れた行に続きがくっつかないようにする
+                    f.write("\n")
+            dirty.set()
+            print(f"[resume] {src.name} から {len(board.utts)} 件の発言を読み込みました。")
+
     async def publish():
         msg = json.dumps(board.snapshot(), ensure_ascii=False)
         for ws in list(clients):
@@ -430,6 +451,9 @@ def build_app(args) -> FastAPI:
                     await publish()
                 elif m.get("type") == "reset":
                     board.reset()
+                    if not args.no_log and log_path.exists():  # --resume で消した分が戻らないよう印を残す
+                        with log_path.open("a", encoding="utf-8") as f:
+                            f.write('{"reset": true}\n')
                     await publish()
         except WebSocketDisconnect:
             clients.discard(ws)
@@ -451,6 +475,8 @@ if __name__ == "__main__":
     p.add_argument("--device", default=None, help="入力デバイス名または番号（既定はシステムの既定マイク）")
     p.add_argument("--local", action="store_true", help="Claude に何も送らず、Mac の中だけで動かす")
     p.add_argument("--no-log", action="store_true", help="発言ログをファイルに保存しない")
+    p.add_argument("--resume", nargs="?", const="", default=None, metavar="LOG",
+                   help="前回の発言ログから地図を復元して続ける（ファイル省略時は logs/ の最新）")
     p.add_argument("--system", default=None,
                    help="相手側の音声を拾う入力デバイス（例: BlackHole）。イヤホン利用時のオンライン会議向け")
     p.add_argument("--glossary", default=None, help="用語ファイル（既定は kaiwa-map/glossary.txt。画面からも編集できる）")
