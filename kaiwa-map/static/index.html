@@ -83,6 +83,17 @@
   #digest { width: 300px; flex: none; border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
   #dghead { padding: 12px 14px 8px; display: flex; align-items: baseline; gap: 8px; border-bottom: 1px solid var(--line); }
   #dghead h2 { margin: 0; flex: 1; }
+  #ovwrap { padding: 12px 14px; border-bottom: 1px solid var(--line); max-height: 48%; overflow-y: auto; flex: none; }
+  #ovwrap h2 { display: flex; gap: 8px; }
+  #ovwrap h2 span { margin-left: auto; letter-spacing: 0; font-weight: 400; }
+  #ov { margin: 4px 0 0; padding-left: 16px; font-size: 13.5px; line-height: 1.65; }
+  #ov li { margin: 3px 0; }
+  #ov li::marker { color: var(--muted); }
+  #ov li.cur::marker { color: var(--accent); }
+  #ov li small { color: var(--muted); font-size: 11px; margin-left: 4px; white-space: nowrap; }
+  #ov li.flash { animation: flash 2.4s ease-out; }
+  @keyframes flash { from { background: var(--accent-soft); } to { background: transparent; } }
+  #dgsub { padding: 10px 14px 0; }
   #dgnote { padding: 6px 14px 0; font-size: 11px; color: var(--muted); }
   #dgnote:empty { display: none; }
   #dglist { flex: 1; overflow-y: auto; padding: 4px 14px 14px; }
@@ -147,10 +158,12 @@
   <div id="tip"></div>
 </div>
 <div id="digest">
-  <div id="dghead"><h2>直近の要約 <span class="muted" style="letter-spacing:0;font-weight:400">（新しい順）</span></h2><button id="dgclose">たたむ</button></div>
+  <div id="dghead"><h2>議論の要約</h2><button id="dgclose">たたむ</button></div>
+  <div id="ovwrap"><h2><b id="ovtitle"></b><span id="ovtime"></span></h2><ul id="ov"></ul></div>
+  <div id="dgsub"><h2>直近の動き <span class="muted" style="letter-spacing:0;font-weight:400">（新しい順）</span></h2></div>
   <div id="dgnote"></div>
   <div id="dglist"></div>
-  <button id="dgtab">直近の要約を開く</button>
+  <button id="dgtab">議論の要約を開く</button>
 </div>
 <aside>
   <section id="status"></section>
@@ -224,7 +237,7 @@ function keepLeft(alpha) {
 let box = null;
 function measureBox() {
   const w = $("#map").clientWidth, h = $("#map").clientHeight;
-  box = {l: 100, r: w - 100, t: $("#head").offsetHeight + 70, b: h - $("#flow").offsetHeight - 100};
+  box = {l: 150, r: w - 150, t: $("#head").offsetHeight + 70, b: h - $("#flow").offsetHeight - 100};
 }
 function keepIn(alpha) {
   if (vertical() || !box) return;
@@ -464,11 +477,44 @@ function digestCards() {
   }
   return cards;
 }
+// ここまでの全体：Claude の要約があればそれを、なければ話題の移り変わりを順に並べる（どちらも更新され続ける）
+let ovShown = [];
+function renderOverall() {
+  const hm = t => clock(t).slice(0, 5);
+  let items;
+  if (state.overall && state.overall.length) {
+    $("#ovtitle").textContent = "ここまでの要約";
+    items = state.overall.map(x => ({key: x, html: esc(x)}));
+  } else {
+    $("#ovtitle").textContent = "ここまでの流れ";
+    const runs = [];   // 同じ話題が続くところをひとまとめに。1発言だけの寄り道は前後へ含める
+    for (const u of state.utts) {
+      const r = runs[runs.length - 1], prev = runs[runs.length - 2];
+      if (r && r.topic === u.topic) r.utts.push(u);
+      else if (r && prev && r.utts.length === 1 && prev.topic === u.topic) { prev.utts.push(...runs.pop().utts, u); }
+      else runs.push({topic: u.topic, utts: [u]});
+    }
+    items = runs.slice(-7).map(r => {
+      const wc = {};
+      for (const u of r.utts) for (const w of u.words) wc[w] = (wc[w] || 0) + 1;
+      const words = Object.entries(wc).sort((a, b) => b[1] - a[1]).slice(0, 4).map(e => e[0]);
+      const head = words.length ? words.join("・") : state.topics[r.topic].label;
+      return {key: r.utts[0].id + ":" + head, html: `${esc(head)}<small>${hm(r.utts[0].t)}〜 ${r.utts.length}発言</small>`};
+    });
+  }
+  const last = state.utts[state.utts.length - 1];
+  $("#ovtime").textContent = last ? `${hm(last.t)} 時点` : "";
+  $("#ov").innerHTML = items.map((x, i) =>
+    `<li class="${i === items.length - 1 ? "cur" : ""} ${ovShown.length && !ovShown.includes(x.key) ? "flash" : ""}">${x.html}</li>`).join("") ||
+    '<li class="muted" style="list-style:none;margin-left:-16px">話し始めると、ここに要約が出て、話が進むたびに書き直されます</li>';
+  ovShown = items.map(x => x.key);
+}
 function renderDigest() {
+  renderOverall();
   const hm = t => clock(t).slice(0, 5), cut = (s, n) => s.length > n ? s.slice(0, n) + "…" : s;
   const cards = digestCards(), last = cards.length - 1;
   $("#dgnote").textContent = cards.some(c => c.summary) || !cards.length ? "" :
-    "いまは発言から要点（ワードと代表的な発言）を抜き出して表示しています。";
+    "いまは文章の要約ではなく、発言から抜き出したワードと代表的な発言を表示しています。";
   $("#dglist").innerHTML = cards.map((c, i) => {
     const a = c.utts[0], b = c.utts[c.utts.length - 1], t = state.topics[c.topic];
     const body = c.summary ? `<div class="sum">${esc(c.summary)}</div>` :
@@ -581,6 +627,7 @@ function memo() {
   if (state.direction) L.push("", "## 議論の向き", "", state.direction + (state.phase ? `（${state.phase}）` : ""));
   list("決まったこと", state.decided);
   list("まだ決まっていないこと", state.open);
+  if (state.overall && state.overall.length) list("ここまでの要約", state.overall);
   const ds = (state.digests || []).filter(d => u[d.from] && u[d.to]);
   if (ds.length) L.push("", "## 流れの要約", "", ...ds.map(d => `- [${clock(u[d.from].t)}〜${clock(u[d.to].t)}] ${d.text}`));
   list("話者", state.speakers.filter(p => p.count).map(p => `${p.name}: ${p.count}発言` + (p.stance ? ` — ${p.stance}` : "")));
