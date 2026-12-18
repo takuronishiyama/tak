@@ -428,11 +428,13 @@ def build_app(args) -> FastAPI:
         log_dir.mkdir(exist_ok=True)
     log_path = log_dir / time.strftime("%Y%m%d-%H%M%S.jsonl")
 
-    if args.resume is not None:  # 前回の発言ログを読み直して地図を作り直し、同じログに続きを書く
-        src = Path(args.resume) if args.resume else max(log_dir.glob("*.jsonl"), default=None)
-        if src is None or not src.exists():
+    merged = False
+    if args.resume is not None:  # 前回の発言ログを読み直して地図を作り直し、続きを書く
+        srcs = [Path(x) for x in args.resume] or [x for x in [max(log_dir.glob("*.jsonl"), default=None)] if x]
+        srcs = [x for x in srcs if x.exists()]
+        if not srcs:
             print("[resume] 読み込める発言ログが見つかりません。新しく始めます。")
-        else:
+        for src in srcs:
             for line in src.read_text(encoding="utf-8").splitlines():
                 try:
                     row = json.loads(line)
@@ -442,12 +444,19 @@ def build_app(args) -> FastAPI:
                         board.add(str(row.get("speaker") or board.current_speaker), row["text"].strip(), row.get("t"))
                 except (ValueError, AttributeError):
                     continue  # 途中で切れた行などは飛ばす
-            log_path = src
-            if not args.no_log and src.stat().st_size and not src.read_bytes().endswith(b"\n"):
-                with src.open("a", encoding="utf-8") as f:  # 切れた行に続きがくっつかないようにする
+        if len(srcs) == 1:  # 1つなら同じログに続きを書く
+            log_path = srcs[0]
+            if not args.no_log and log_path.stat().st_size and not log_path.read_bytes().endswith(b"\n"):
+                with log_path.open("a", encoding="utf-8") as f:  # 切れた行に続きがくっつかないようにする
                     f.write("\n")
+        elif srcs and not args.no_log:  # 複数をつなげたときは、まとめた新しいログを作って続きを書く（次からは --resume だけで戻せる）
+            merged = True
+            with log_path.open("w", encoding="utf-8") as f:
+                for u in board.utts:
+                    f.write(json.dumps(u, ensure_ascii=False) + "\n")
+        if srcs:
             dirty.set()
-            print(f"[resume] {src.name} から {len(board.utts)} 件の発言を読み込みました。")
+            print(f"[resume] {'、'.join(x.name for x in srcs)} から {len(board.utts)} 件の発言を読み込みました。")
 
     def write_text(utts):
         """文字起こしを、発言のたびにテキストファイルへ書き足す（1行に1発言。時刻・話者つき）。"""
@@ -455,7 +464,7 @@ def build_app(args) -> FastAPI:
             for u in utts:
                 f.write(f'[{time.strftime("%H:%M:%S", time.localtime(u["t"]))}] {u["speaker"]}: {u["text"]}\n')
 
-    if args.resume is not None and not args.no_log and board.utts and not log_path.with_suffix(".txt").exists():
+    if args.resume is not None and not args.no_log and board.utts and (merged or not log_path.with_suffix(".txt").exists()):
         write_text(board.utts)  # テキスト保存に対応する前のログから復元したとき
 
     async def publish():
@@ -620,8 +629,8 @@ if __name__ == "__main__":
                    help="要約などを Mac の中のモデル（Ollama / LM Studio）に頼む。URL 省略時は自動で探す")
     p.add_argument("--llm-model", default=None, help="--llm で使うモデル名（省略時は最初に見つかったもの）")
     p.add_argument("--no-log", action="store_true", help="発言ログをファイルに保存しない")
-    p.add_argument("--resume", nargs="?", const="", default=None, metavar="LOG",
-                   help="前回の発言ログから地図を復元して続ける（ファイル省略時は logs/ の最新）")
+    p.add_argument("--resume", nargs="*", default=None, metavar="LOG",
+                   help="前回の発言ログから地図を復元して続ける（ファイル省略時は logs/ の最新。複数並べると順につなげる）")
     p.add_argument("--sensitivity", type=int, choices=[0, 1, 2, 3, 4, 5], default=None,
                    help="マイク感度（0=自動、1=低い 〜 5=最高）。既定は自動。画面からも変えられる")
     p.add_argument("--system", default=None,
