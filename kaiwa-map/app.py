@@ -47,7 +47,8 @@ class Embedder:
         try:
             from fastembed import TextEmbedding
 
-            self.model = TextEmbedding(EMBED_MODEL)
+            # 既定の保存先は一時フォルダで、Mac の再起動で消えて毎回ダウンロードし直しになるため、消えない場所に置く
+            self.model = TextEmbedding(EMBED_MODEL, cache_dir=str(Path.home() / ".cache" / "kaiwa-map"))
             self.name = "multilingual-MiniLM"
             self.join_th = 0.45
         except Exception as e:  # モデル未取得・オフライン初回など
