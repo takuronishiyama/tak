@@ -415,6 +415,14 @@ def build_app(args) -> FastAPI:
     dirty = asyncio.Event()
     glossary_path = Path(args.glossary) if args.glossary else ROOT / "glossary.txt"
     board.status["glossary"] = glossary_path.read_text(encoding="utf-8") if glossary_path.exists() else ""
+    control_path = ROOT / "mic.json"  # マイク感度（画面から変えると文字起こし側がすぐ読み直す）
+    level_clients: set[WebSocket] = set()
+
+    def set_sensitivity(n) -> None:
+        n = min(5, max(0, int(n)))
+        control_path.write_text(json.dumps({"sensitivity": n}), encoding="utf-8")
+        board.status["sensitivity"] = n
+
     log_dir = ROOT / "logs"
     if not args.no_log:
         log_dir.mkdir(exist_ok=True)
@@ -483,9 +491,15 @@ def build_app(args) -> FastAPI:
     async def mic():
         """文字起こしを別プロセスで動かす。落ちてもこのサーバーは動き続け、別の方式を試す。"""
         engines = ["mlx", "faster"] if args.stt == "auto" else [args.stt]
+        saved = 0
+        try:
+            saved = json.loads(control_path.read_text(encoding="utf-8"))["sensitivity"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        set_sensitivity(saved if args.sensitivity is None else args.sensitivity)
         for engine in engines:
             cmd = [sys.executable, "-u", str(ROOT / "stt.py"), "--engine", engine, "--model", args.whisper,
-                   "--glossary", str(glossary_path)]
+                   "--glossary", str(glossary_path), "--control", str(control_path)]
             cmd += ["--input", args.device or ""]
             if args.system:  # 相手側の音声（Mac から出る音）を別の入力として聞く
                 cmd += ["--input", f"{args.system}={args.system_name}"]
@@ -508,6 +522,13 @@ def build_app(args) -> FastAPI:
                     await publish()
                 elif m.get("text"):
                     await ingest(m.get("who", ""), m["text"])
+                elif "levels" in m and level_clients:  # 音の大きさは、頼まれた画面にだけ軽い知らせとして送る
+                    msg = json.dumps({"type": "level", "levels": m["levels"]}, ensure_ascii=False)
+                    for ws in list(level_clients):
+                        try:
+                            await ws.send_text(msg)
+                        except Exception:
+                            level_clients.discard(ws)
             code = await proc.wait()
             print(f"[mic] 文字起こし（{engine}）が終了しました（終了コード {code}）")
             if ready:
@@ -557,6 +578,14 @@ def build_app(args) -> FastAPI:
                     if board.current_speaker not in board.extra_speakers:
                         board.extra_speakers.append(board.current_speaker)
                     await publish()
+                elif m.get("type") == "levels":
+                    level_clients.add(ws)
+                elif m.get("type") == "mic" and "sensitivity" in board.status:
+                    try:
+                        set_sensitivity(m.get("sensitivity"))
+                    except (TypeError, ValueError):
+                        continue
+                    await publish()
                 elif m.get("type") == "glossary":  # 文字起こしの手がかりにする用語（次の発話から反映）
                     board.status["glossary"] = str(m.get("text", ""))[:2000]
                     glossary_path.write_text(board.status["glossary"], encoding="utf-8")
@@ -569,6 +598,7 @@ def build_app(args) -> FastAPI:
                     await publish()
         except WebSocketDisconnect:
             clients.discard(ws)
+            level_clients.discard(ws)
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
     return app
@@ -592,6 +622,8 @@ if __name__ == "__main__":
     p.add_argument("--no-log", action="store_true", help="発言ログをファイルに保存しない")
     p.add_argument("--resume", nargs="?", const="", default=None, metavar="LOG",
                    help="前回の発言ログから地図を復元して続ける（ファイル省略時は logs/ の最新）")
+    p.add_argument("--sensitivity", type=int, choices=[0, 1, 2, 3, 4, 5], default=None,
+                   help="マイク感度（0=自動、1=低い 〜 5=最高）。既定は自動。画面からも変えられる")
     p.add_argument("--system", default=None,
                    help="相手側の音声を拾う入力デバイス（例: BlackHole）。イヤホン利用時のオンライン会議向け")
     p.add_argument("--glossary", default=None, help="用語ファイル（既定は kaiwa-map/glossary.txt。画面からも編集できる）")

@@ -15,6 +15,9 @@ import json
 import os
 import queue
 import sys
+import time
+
+from pathlib import Path
 
 import numpy as np
 
@@ -83,21 +86,60 @@ class Glossary:
         return self.text
 
 
+# マイク感度 →（環境音の何倍で声とみなすか, これより小さい音は声とみなさない下限）。
+# 0 は「自動」：部屋の静かさに合わせて基準を動かすので、小さな声・遠くの声も拾う。1〜5 は基準を固定する手動（3 が以前の標準）。
+SENSITIVITY = {0: (3.5, 0.0012), 1: (4.0, 0.016), 2: (3.5, 0.011), 3: (3.0, 0.008), 4: (2.2, 0.004), 5: (1.7, 0.002)}
+
+
+class Control:
+    """画面から変えられる設定（いまはマイク感度だけ）。ファイルが書き換わったら読み直す。"""
+
+    def __init__(self, path: str | None):
+        self.path, self.mtime, self.level = (Path(path) if path else None), None, 0
+
+    def sensitivity(self) -> int:
+        if self.path is not None:
+            try:
+                mtime = self.path.stat().st_mtime
+                if mtime != self.mtime:
+                    self.mtime = mtime
+                    self.level = min(5, max(0, int(json.loads(self.path.read_text(encoding="utf-8"))["sensitivity"])))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        return self.level
+
+
+def normalize(audio: np.ndarray) -> np.ndarray:
+    """小さな声（マイクから遠い人など）は、文字起こしの前に音量を持ち上げる。"""
+    peak = float(np.abs(audio).max()) if len(audio) else 0.0
+    return audio * min(0.5 / peak, 20.0) if 0 < peak < 0.25 else audio
+
+
 class Segmenter:
     """音量ベースの簡易な発話区間検出。30ms のブロックを受け取り、発話が終わるとその音声を返す。"""
 
     def __init__(self):
         self.noise = 0.005
+        self.auto = True
+        self.k, self.floor = SENSITIVITY[0]
+        self.peak = 0.0  # 直近の音の大きさ（画面のメーター用。読んだ側が 0 に戻す）
         self.buf: list[np.ndarray] = []
         self.silence = 0.0
         self.spoken = 0.0
         self.active = False
 
+    def threshold(self) -> float:
+        return max(self.noise * self.k, self.floor)
+
     def feed(self, block: np.ndarray):
         rms = float(np.sqrt(np.mean(block**2)))
-        loud = rms > max(self.noise * 3.0, 0.008)
+        self.peak = max(self.peak, rms)
+        loud = rms > self.threshold()
         if not self.active:
-            self.noise = 0.95 * self.noise + 0.05 * rms  # 静かな間に環境音のレベルを追従
+            if self.auto:  # 環境音は「いちばん静かなとき」の大きさで見る（小さな声を環境音と取り違えないため）
+                self.noise = 0.7 * self.noise + 0.3 * rms if rms < self.noise else self.noise * 1.003
+            else:
+                self.noise = 0.95 * self.noise + 0.05 * rms  # 静かな間に環境音のレベルを追従
             if not loud:
                 self.buf = self.buf[-6:] + [block]  # 語頭が欠けないよう直前を少し保持
                 return None
@@ -152,6 +194,7 @@ def main():
     p.add_argument("--input", action="append", default=[],
                    help="入力デバイス名か番号。「デバイス=話者名」で話者を固定。複数指定できる")
     p.add_argument("--glossary", default=None, help="固有名詞や専門用語を1行1語で書いたファイル")
+    p.add_argument("--control", default=None, help="マイク感度などの設定ファイル（画面から書き換えられる）")
     p.add_argument("--list", action="store_true", help="使える入力デバイスを表示して終了")
     p.add_argument("--check", action="store_true", help="5秒録音して、音が入っているか・文字起こしできるかを確かめる")
     args = p.parse_args()
@@ -172,6 +215,7 @@ def main():
 
     blocks: queue.Queue = queue.Queue()
     glossary = Glossary(args.glossary)
+    control, last_report = Control(args.control), 0.0
     prev: dict[int, str] = {}  # 入力ごとの直前の発言（次の文字起こしの手がかりにする）
     inputs = []  # (話者名, 発話の切り出し, ストリーム)
     for spec in args.input or [""]:
@@ -189,11 +233,20 @@ def main():
         i, block = blocks.get()
         who, seg, _ = inputs[i]
         audio = seg.feed(block)
+        if time.time() - last_report >= 0.5:  # 感度の変更を取り込み、いまの音の大きさを画面へ知らせる
+            last_report = time.time()
+            level = control.sensitivity()
+            for _, sg, _ in inputs:
+                sg.auto, (sg.k, sg.floor) = level == 0, SENSITIVITY[level]
+            emit(levels=[{"who": w, "level": round(sg.peak, 5), "thr": round(sg.threshold(), 5), "active": sg.active}
+                         for w, sg, _ in inputs])
+            for _, sg, _ in inputs:
+                sg.peak = 0.0
         if audio is None:
             continue
         # 用語と直前の発言を手がかりとして渡す。文字起こしの時間は変わらない。
         before = prev.get(i, "")
-        text = transcribe(audio, glossary.prompt() + before[-60:]).strip()
+        text = transcribe(normalize(audio), glossary.prompt() + before[-60:]).strip()
         echoed = text.startswith("用語") or (len(text) >= 8 and text == before)  # 手がかりをそのまま返した場合
         if text and not echoed and not any(h in text for h in HALLUCINATIONS):
             prev[i] = text
