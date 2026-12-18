@@ -12,6 +12,7 @@ faulthandler.enable()
 
 import argparse
 import json
+import os
 import queue
 import sys
 
@@ -20,7 +21,9 @@ import numpy as np
 RATE = 16000
 BLOCK = 480  # 30ms
 SILENCE_END = 0.7  # これだけ無音が続いたら発話の終わりとみなす（秒）
-MAX_LEN = 12.0  # 長い発話はここで区切る（秒）
+SOFT_LEN = 8.0  # これより長くなったら、短い息継ぎでも区切る（言葉の途中で切らないため）
+SOFT_SILENCE = 0.25
+MAX_LEN = 15.0  # 切れ目がなくても、ここで必ず区切る（秒）
 MIN_LEN = 0.4
 
 # 無音や雑音に対して Whisper が出しがちな定型文
@@ -39,9 +42,9 @@ def load_transcriber(engine: str, model: str):
     if engine == "mlx":
         import mlx_whisper
 
-        def run(audio: np.ndarray) -> str:
+        def run(audio: np.ndarray, prompt: str = "") -> str:
             r = mlx_whisper.transcribe(audio, path_or_hf_repo=model, language="ja",
-                                       condition_on_previous_text=False)
+                                       condition_on_previous_text=False, initial_prompt=prompt or None)
             return r["text"]
 
         return run
@@ -50,11 +53,34 @@ def load_transcriber(engine: str, model: str):
 
     m = WhisperModel("small", compute_type="int8")
 
-    def run(audio: np.ndarray) -> str:
-        segs, _ = m.transcribe(audio, language="ja", condition_on_previous_text=False)
+    def run(audio: np.ndarray, prompt: str = "") -> str:
+        segs, _ = m.transcribe(audio, language="ja", condition_on_previous_text=False,
+                               initial_prompt=prompt or None)
         return "".join(s.text for s in segs)
 
     return run
+
+
+class Glossary:
+    """用語ファイル（1行1語）。会議中に書き換えても、次の発話から反映される。"""
+
+    def __init__(self, path: str | None):
+        self.path, self.mtime, self.text = path, None, ""
+
+    def prompt(self) -> str:
+        try:
+            mtime = os.path.getmtime(self.path) if self.path else None
+        except OSError:
+            mtime = None
+        if mtime != self.mtime:
+            self.mtime, self.text = mtime, ""
+            if mtime is not None:
+                with open(self.path, encoding="utf-8") as f:
+                    terms = [t.strip() for t in f.read().replace("、", "\n").replace(",", "\n").splitlines() if t.strip()]
+                if terms:
+                    self.text = "用語: " + "、".join(terms)[:120] + "。"
+                log(f"用語を読み込みました: {len(terms)} 語")
+        return self.text
 
 
 class Segmenter:
@@ -80,7 +106,8 @@ class Segmenter:
         self.silence = 0.0 if loud else self.silence + len(block) / RATE
         self.spoken += len(block) / RATE if loud else 0.0
         length = sum(len(b) for b in self.buf) / RATE
-        if self.silence >= SILENCE_END or length >= MAX_LEN:
+        pause = SILENCE_END if length < SOFT_LEN else SOFT_SILENCE
+        if self.silence >= pause or length >= MAX_LEN:
             audio = np.concatenate(self.buf)
             self.buf, self.active = [], False
             return audio if self.spoken >= MIN_LEN else None
@@ -124,6 +151,7 @@ def main():
     p.add_argument("--model", default="mlx-community/whisper-large-v3-turbo")
     p.add_argument("--input", action="append", default=[],
                    help="入力デバイス名か番号。「デバイス=話者名」で話者を固定。複数指定できる")
+    p.add_argument("--glossary", default=None, help="固有名詞や専門用語を1行1語で書いたファイル")
     p.add_argument("--list", action="store_true", help="使える入力デバイスを表示して終了")
     p.add_argument("--check", action="store_true", help="5秒録音して、音が入っているか・文字起こしできるかを確かめる")
     args = p.parse_args()
@@ -143,6 +171,8 @@ def main():
     transcribe(np.zeros(RATE, dtype=np.float32))  # ここでモデルを読み込んでおく
 
     blocks: queue.Queue = queue.Queue()
+    glossary = Glossary(args.glossary)
+    prev: dict[int, str] = {}  # 入力ごとの直前の発言（次の文字起こしの手がかりにする）
     inputs = []  # (話者名, 発話の切り出し, ストリーム)
     for spec in args.input or [""]:
         device, _, who = spec.rpartition("=") if "=" in spec else (spec, "", "")
@@ -161,8 +191,12 @@ def main():
         audio = seg.feed(block)
         if audio is None:
             continue
-        text = transcribe(audio).strip()
-        if text and not any(h in text for h in HALLUCINATIONS):
+        # 用語と直前の発言を手がかりとして渡す。文字起こしの時間は変わらない。
+        before = prev.get(i, "")
+        text = transcribe(audio, glossary.prompt() + before[-60:]).strip()
+        echoed = text.startswith("用語") or (len(text) >= 8 and text == before)  # 手がかりをそのまま返した場合
+        if text and not echoed and not any(h in text for h in HALLUCINATIONS):
+            prev[i] = text
             emit(text=text, who=who)
 
 

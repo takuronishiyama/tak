@@ -311,6 +311,8 @@ def build_app(args) -> FastAPI:
     board = Board(Embedder(args.embed), args.threshold)
     clients: set[WebSocket] = set()
     dirty = asyncio.Event()
+    glossary_path = Path(args.glossary) if args.glossary else ROOT / "glossary.txt"
+    board.status["glossary"] = glossary_path.read_text(encoding="utf-8") if glossary_path.exists() else ""
     log_dir = ROOT / "logs"
     if not args.no_log:
         log_dir.mkdir(exist_ok=True)
@@ -349,7 +351,8 @@ def build_app(args) -> FastAPI:
         """文字起こしを別プロセスで動かす。落ちてもこのサーバーは動き続け、別の方式を試す。"""
         engines = ["mlx", "faster"] if args.stt == "auto" else [args.stt]
         for engine in engines:
-            cmd = [sys.executable, "-u", str(ROOT / "stt.py"), "--engine", engine, "--model", args.whisper]
+            cmd = [sys.executable, "-u", str(ROOT / "stt.py"), "--engine", engine, "--model", args.whisper,
+                   "--glossary", str(glossary_path)]
             cmd += ["--input", args.device or ""]
             if args.system:  # 相手側の音声（Mac から出る音）を別の入力として聞く
                 cmd += ["--input", f"{args.system}={args.system_name}"]
@@ -421,6 +424,10 @@ def build_app(args) -> FastAPI:
                     if board.current_speaker not in board.extra_speakers:
                         board.extra_speakers.append(board.current_speaker)
                     await publish()
+                elif m.get("type") == "glossary":  # 文字起こしの手がかりにする用語（次の発話から反映）
+                    board.status["glossary"] = str(m.get("text", ""))[:2000]
+                    glossary_path.write_text(board.status["glossary"], encoding="utf-8")
+                    await publish()
                 elif m.get("type") == "reset":
                     board.reset()
                     await publish()
@@ -446,6 +453,7 @@ if __name__ == "__main__":
     p.add_argument("--no-log", action="store_true", help="発言ログをファイルに保存しない")
     p.add_argument("--system", default=None,
                    help="相手側の音声を拾う入力デバイス（例: BlackHole）。イヤホン利用時のオンライン会議向け")
+    p.add_argument("--glossary", default=None, help="用語ファイル（既定は kaiwa-map/glossary.txt。画面からも編集できる）")
     p.add_argument("--system-name", default="相手", help="--system の入力に付ける話者名")
     p.add_argument("--port", type=int, default=8765)
     args = p.parse_args()
